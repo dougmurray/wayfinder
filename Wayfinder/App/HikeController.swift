@@ -4,7 +4,9 @@ import Observation
 /// Owns the hike lifecycle.
 ///
 /// Battery budget, in order of what runs when:
-/// - **Start:** GPS on for a few seconds (one fix + declination), one map download, then GPS off for good.
+/// - **Start:** GPS on for a few seconds (one fix + declination), then GPS off for good. Tracking
+///   starts right away; the one map download runs in a background URLSession and the map
+///   appears when it lands (the Overpass server often takes 30–60 s).
 /// - **Tracking, app open:** motion coprocessor (pedometer) + magnetometer (compass). No GPS, no network.
 /// - **Tracking, app asleep:** nothing of ours runs. The coprocessor still counts steps; on return we
 ///   query that history and lay it along the last heading as a dashed "estimated" segment.
@@ -25,15 +27,15 @@ final class HikeController {
     private(set) var hike: HikeSession?
     private(set) var map: OfflineMap?
     var errorMessage: String?
-    /// Set when the fix succeeded but the map download failed, so the UI can offer to track anyway.
-    private(set) var fixAwaitingMap: LocationFixService.Fix?
+    /// Why the map download gave up, shown next to a Retry button.
+    private(set) var mapFailureReason: String?
 
     let heading = HeadingService()
     var pedometerAvailable: Bool { PedometerService.isAvailable }
 
     @ObservationIgnored private let locationFix = LocationFixService()
     @ObservationIgnored private let pedometer = PedometerService()
-    @ObservationIgnored private let downloader = MapDownloader()
+    @ObservationIgnored private let downloader = MapDownloader.shared
     @ObservationIgnored private let store = HikeStore()
     @ObservationIgnored private var averager = HeadingAverager()
     @ObservationIgnored private var liveBaseline: (steps: Int, distance: Double) = (0, 0)
@@ -51,10 +53,12 @@ final class HikeController {
             phase = saved.isActive ? .tracking : .stopped
             Task { [weak self, store] in
                 let map = await store.loadMap()
-                guard let self, let map, map.origin == self.hike?.origin else { return }
+                guard let self, let map, map.origin == self.hike?.origin, self.map == nil else { return }
                 self.map = map
             }
         }
+        downloader.onEvent = { [weak self] event in self?.handleMapEvent(event) }
+        downloader.reconnect()
     }
 
     // MARK: - Start / Stop
@@ -62,7 +66,6 @@ final class HikeController {
     func start() {
         guard startTask == nil, hike?.isActive != true else { return }
         errorMessage = nil
-        fixAwaitingMap = nil
         startTask = Task {
             await runStart()
             startTask = nil
@@ -73,13 +76,13 @@ final class HikeController {
         startTask?.cancel()
     }
 
-    /// After a failed map download: start the hike on a blank grid.
-    func startWithoutMap() {
-        guard let fix = fixAwaitingMap else { return }
-        fixAwaitingMap = nil
-        errorMessage = nil
-        map = nil
-        begin(with: fix)
+    /// After automatic retries ran out, e.g. once the hiker finds signal again.
+    func retryMap() {
+        guard let hike, hike.mapStatus == .failed else { return }
+        mapFailureReason = nil
+        self.hike?.mapStatus = .downloading
+        persist(force: true)
+        downloader.download(around: hike.origin, radius: Self.mapRadius)
     }
 
     func stop() async {
@@ -104,21 +107,7 @@ final class HikeController {
         do {
             phase = .starting("Finding you…")
             let fix = try await locationFix.acquireFix()
-
-            phase = .starting("Downloading map…")
-            do {
-                let map = try await downloader.download(around: fix.coordinate, radius: Self.mapRadius)
-                try? await store.saveMap(map)
-                try Task.checkCancellation()
-                self.map = map
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                fixAwaitingMap = fix
-                errorMessage = "The map didn't download: \(error.localizedDescription)"
-                phase = previousPhase
-                return
-            }
+            try Task.checkCancellation()
             begin(with: fix)
         } catch is CancellationError {
             phase = previousPhase
@@ -136,11 +125,32 @@ final class HikeController {
             declination: fix.declination ?? 0,
             sun: SolarCalculator.sunTimes(on: now, latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude),
             points: [TrackPoint(position: .zero, time: now, source: .start)],
-            lastPedometerDate: now
+            lastPedometerDate: now,
+            mapStatus: .downloading
         )
+        map = nil
+        mapFailureReason = nil
         phase = .tracking
         persist(force: true)
         startLive()
+        downloader.download(around: fix.coordinate, radius: Self.mapRadius)
+    }
+
+    private func handleMapEvent(_ event: MapDownloader.Event) {
+        switch event {
+        case .finished(let map):
+            // Ignore a late download for an earlier hike.
+            guard let hike, map.origin == hike.origin else { return }
+            self.map = map
+            self.hike?.mapStatus = .ready
+            persist(force: true)
+            Task { [store] in try? await store.saveMap(map) }
+        case .failed(let reason):
+            guard hike?.mapStatus == .downloading else { return }
+            hike?.mapStatus = .failed
+            mapFailureReason = reason
+            persist(force: true)
+        }
     }
 
     // MARK: - App lifecycle

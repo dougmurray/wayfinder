@@ -34,6 +34,16 @@ struct HikeSession: Codable, Sendable {
     var lastPedometerDate: Date
     /// Last true heading used for dead reckoning; used to place steps taken while asleep.
     var lastTrueHeading: Double?
+    /// Optional so hikes saved before this field existed still decode (nil = no download pending).
+    var mapStatus: MapStatus?
+
+    enum MapStatus: String, Codable, Sendable {
+        /// Tracking has started; the map is still on its way.
+        case downloading
+        case ready
+        /// Automatic retries ran out; the hiker can retry by hand.
+        case failed
+    }
 
     var isActive: Bool { endDate == nil }
     var position: MeterPoint { points.last?.position ?? .zero }

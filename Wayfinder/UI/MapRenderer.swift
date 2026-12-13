@@ -130,17 +130,68 @@ enum MapRenderer {
         }
     }
 
+    struct Breadcrumb: Equatable {
+        /// Bitmap pixel (CoreGraphics orientation) of the crumb's lower-left corner.
+        var x: Int
+        var y: Int
+        /// Placed from steps counted while the app was asleep.
+        var estimated: Bool
+    }
+
+    /// Art pixels between crumbs. Fixed on screen so the trail reads the same at every zoom.
+    static let crumbSpacing = 5.0
+    static let estimatedCrumbSpacing = 8.0
+
+    /// Evenly spaced crumbs along the track. No crumbs bridge an "I'm here" correction.
+    static func breadcrumbs(for points: [TrackPoint], in vp: MapViewport) -> [Breadcrumb] {
+        var crumbs: [Breadcrumb] = []
+        var sinceLast = 0.0 // distance travelled since the previous crumb
+        var lastKey: (Int, Int)?
+
+        for (prev, next) in zip(points, points.dropFirst()) {
+            if next.source == .corrected {
+                sinceLast = 0
+                continue
+            }
+            let estimated = next.source == .estimated
+            let spacing = estimated ? estimatedCrumbSpacing : crumbSpacing
+            let a = vp.bitmapPoint(prev.position), b = vp.bitmapPoint(next.position)
+            let length = hypot(b.x - a.x, b.y - a.y)
+            guard length > 0 else { continue }
+
+            var t = max(0, spacing - sinceLast)
+            while t <= length {
+                let x = Int((a.x + (b.x - a.x) * t / length).rounded(.down))
+                let y = Int((a.y + (b.y - a.y) * t / length).rounded(.down))
+                if lastKey.map({ $0 != (x, y) }) ?? true {
+                    crumbs.append(Breadcrumb(x: x, y: y, estimated: estimated))
+                    lastKey = (x, y)
+                }
+                t += spacing
+            }
+            sinceLast = length - (t - spacing)
+        }
+        return crumbs
+    }
+
     private static func drawTrack(_ ctx: CGContext, _ hike: HikeSession, _ vp: MapViewport) {
         let points = hike.points
         guard let first = points.first else { return }
 
-        for (prev, next) in zip(points, points.dropFirst()) where next.source != .corrected {
-            ctx.move(to: vp.bitmapPoint(prev.position))
-            ctx.addLine(to: vp.bitmapPoint(next.position))
-            if next.source == .estimated {
-                stroke(ctx, Palette.red, width: 2, dash: [3, 3])
+        let w = Double(vp.width), h = Double(vp.height)
+        for crumb in breadcrumbs(for: points, in: vp) {
+            let x = Double(crumb.x), y = Double(crumb.y)
+            guard x >= -3, y >= -3, x <= w + 3, y <= h + 3 else { continue }
+            if crumb.estimated {
+                // Lighter and sparser: this stretch is a guess along the last heading.
+                ctx.setFillColor(Palette.redLight.cgColor)
+                ctx.fill(CGRect(x: x, y: y, width: 2, height: 2))
             } else {
-                stroke(ctx, Palette.red, width: 2)
+                // 2×2 crumb with a hard 1-pixel shadow down and to the right (bitmap y is up).
+                ctx.setFillColor(Palette.ink.cgColor)
+                ctx.fill(CGRect(x: x + 1, y: y - 1, width: 2, height: 2))
+                ctx.setFillColor(Palette.red.cgColor)
+                ctx.fill(CGRect(x: x, y: y, width: 2, height: 2))
             }
         }
 

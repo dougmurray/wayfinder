@@ -126,3 +126,44 @@ struct OfflineMapTests {
         #expect(OfflineMap.classify(["building": "yes"]) == nil)
     }
 }
+
+struct BreadcrumbTests {
+    private let viewport = MapViewport(center: .zero, metersPerPixel: 1, width: 200, height: 200)
+
+    private func point(_ x: Double, _ y: Double, _ source: TrackPoint.Source = .walked) -> TrackPoint {
+        TrackPoint(position: MeterPoint(x: x, y: y), time: Date(), source: source)
+    }
+
+    @Test func crumbsAreEvenlySpacedAcrossSegments() {
+        // 50 px east in three uneven segments → a crumb every 5 px, carried across segment joins.
+        let track = [point(0, 0, .start), point(7, 0), point(23, 0), point(50, 0)]
+        let xs = MapRenderer.breadcrumbs(for: track, in: viewport).map(\.x)
+        #expect(xs == Array(stride(from: 105, through: 150, by: 5)))
+    }
+
+    @Test func noCrumbsAcrossACorrection() {
+        let track = [point(0, 0, .start), point(10, 0), point(60, 0, .corrected), point(70, 0)]
+        let xs = MapRenderer.breadcrumbs(for: track, in: viewport).map(\.x)
+        let bridged = xs.filter { $0 > 110 && $0 < 160 }
+        let afterJump = xs.filter { $0 >= 160 }
+        #expect(bridged.isEmpty)
+        #expect(!afterJump.isEmpty)
+    }
+
+    @Test func estimatedStretchIsMarkedAndSparser() {
+        let track = [point(0, 0, .start), point(0, 40, .estimated)]
+        let crumbs = MapRenderer.breadcrumbs(for: track, in: viewport)
+        let walkedCrumbs = crumbs.filter { !$0.estimated }
+        #expect(walkedCrumbs.isEmpty)
+        #expect(crumbs.count == Int(40 / MapRenderer.estimatedCrumbSpacing))
+    }
+}
+
+struct OverpassQueryTests {
+    @Test func waysUseLeanOutputButRelationsKeepMembers() {
+        let q = OverpassQuery.make(south: 1, west: 2, north: 3, east: 4)
+        #expect(q.contains(".features out tags geom qt;"))
+        #expect(q.contains(".areas out geom qt;")) // relation outer rings need member geometry
+        #expect(q.contains("[bbox:1.00000,2.00000,3.00000,4.00000]"))
+    }
+}

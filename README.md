@@ -6,9 +6,10 @@ An iPhone hiking app that plots where you've walked **without GPS**, to save bat
 
 | When | What runs | Battery cost |
 |---|---|---|
-| **Start** pressed | GPS for a few seconds (one fix + magnetic declination), one map download from OpenStreetMap, sunrise/sunset calculated on the phone | Brief |
-| Hiking, app open | Step counter (motion coprocessor) + compass (magnetometer). Each pedometer update moves you along the average heading since the last update. | Very low |
-| Hiking, screen locked | Nothing of ours. The coprocessor keeps counting steps; when you reopen the app, those steps are drawn as a **dashed** line along your last heading. | None |
+| **Start** pressed | GPS for a few seconds (one fix + magnetic declination), sunrise/sunset calculated on the phone. Tracking starts right away. | Brief |
+| First minute or so | One OpenStreetMap download in a background session (the public server often takes 30–60 s to answer). It keeps going with the screen locked, retries if the server is busy, and the map appears when it lands. | Brief |
+| Hiking, app open | Step counter (motion coprocessor) + compass (magnetometer). Each pedometer update moves you along the average heading since the last update; where you've been shows as a trail of red breadcrumbs. | Very low |
+| Hiking, screen locked | Nothing of ours. The coprocessor keeps counting steps; when you reopen the app, those steps are drawn as lighter, sparser breadcrumbs along your last heading. | None |
 | **Stop** pressed | Sensors off, track and map kept on the phone | – |
 
 Step-and-compass tracking drifts (often 5–10% of distance). Tap **I'M HERE**, drag the map so the crosshair is where you really are (a junction, a summit), then tap **SET HERE**.

@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct WayfinderApp: App {
+    @UIApplicationDelegateAdaptor private var appDelegate: AppDelegate
     @State private var controller = HikeController()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -26,5 +27,22 @@ struct WayfinderApp: App {
                 break
             }
         }
+    }
+}
+
+/// iOS relaunches the app in the background when the map download finishes
+/// while the app is suspended; this hands the completion handler to the downloader.
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        handleEventsForBackgroundURLSession identifier: String,
+        completionHandler: @escaping () -> Void
+    ) {
+        guard identifier == MapDownloader.sessionIdentifier else {
+            completionHandler()
+            return
+        }
+        MapDownloader.shared.backgroundEventsCompletion = completionHandler
+        MapDownloader.shared.reconnect()
     }
 }

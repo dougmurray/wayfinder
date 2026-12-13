@@ -15,17 +15,11 @@ struct ContentView: View {
         .padding(10)
         .background(Palette.night.color.ignoresSafeArea())
         .alert(
-            controller.fixAwaitingMap == nil ? "Something went wrong" : "No map",
+            "Something went wrong",
             isPresented: Binding(get: { controller.errorMessage != nil }, set: { if !$0 { controller.errorMessage = nil } }),
             presenting: controller.errorMessage
         ) { _ in
-            if controller.fixAwaitingMap != nil {
-                Button("Track without map") { controller.startWithoutMap() }
-                Button("Try again") { controller.start() }
-                Button("Cancel", role: .cancel) {}
-            } else {
-                Button("OK", role: .cancel) {}
-            }
+            Button("OK", role: .cancel) {}
         } message: { message in
             Text(message)
         }
@@ -87,6 +81,7 @@ struct ContentView: View {
                     trueHeading: controller.heading.magneticHeading.map { Bearing.normalized($0 + hike.declination) },
                     onCorrect: controller.correctPosition(to:)
                 )
+                .overlay(alignment: .top) { mapStatusChip(hike) }
             } else {
                 placeholder
             }
@@ -101,11 +96,50 @@ struct ContentView: View {
         .frame(maxHeight: .infinity)
     }
 
+    /// Tracking starts before the map arrives; this says where the map is.
+    @ViewBuilder
+    private func mapStatusChip(_ hike: HikeSession) -> some View {
+        switch hike.mapStatus {
+        case .downloading where controller.map == nil:
+            Text("DOWNLOADING MAP…")
+                .font(.pixel(12))
+                .foregroundStyle(Palette.paper.color)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .pixelPanel(Palette.ink, border: Palette.paper)
+                .padding(.top, 10)
+                .accessibilityLabel("Map downloading. Tracking has already started.")
+        case .failed:
+            Button {
+                controller.retryMap()
+            } label: {
+                VStack(spacing: 2) {
+                    Text("NO MAP · TAP TO RETRY")
+                        .font(.pixel(12))
+                    if let reason = controller.mapFailureReason {
+                        Text(reason)
+                            .font(.pixel(9))
+                            .multilineTextAlignment(.center)
+                    }
+                }
+                .foregroundStyle(Palette.paper.color)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .pixelPanel(Palette.redDark, border: Palette.ink)
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 10)
+            .padding(.horizontal, 56)
+        default:
+            EmptyView()
+        }
+    }
+
     private var placeholder: some View {
         VStack(spacing: 12) {
             Text("NO MAP YET")
                 .font(.pixel(20))
-            Text("Press START at the trailhead.\nWayfinder takes one GPS fix,\ndownloads the map around you,\nthen tracks your steps offline.")
+            Text("Press START at the trailhead.\nWayfinder takes one GPS fix and\nstarts tracking your steps.\nThe map downloads meanwhile.")
                 .font(.pixel(12))
                 .multilineTextAlignment(.center)
             if !controller.pedometerAvailable {

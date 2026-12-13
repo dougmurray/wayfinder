@@ -57,19 +57,22 @@ enum OverpassQuery {
     static func make(south: Double, west: Double, north: Double, east: Double) -> String {
         let bbox = String(format: "%.5f,%.5f,%.5f,%.5f", south, west, north, east)
         return """
-        [out:json][timeout:150][maxsize:268435456][bbox:\(bbox)];
+        [out:json][timeout:120][bbox:\(bbox)];
         (
           way["highway"~"^(path|footway|bridleway|steps|track|cycleway|unclassified|residential|living_street|tertiary|tertiary_link|secondary|secondary_link|primary|primary_link|trunk|trunk_link|motorway|motorway_link)$"];
           way["waterway"~"^(river|stream|canal)$"];
           way["natural"="water"];
-          relation["natural"="water"];
           way["landuse"="forest"];
           way["natural"="wood"];
+          node["natural"="peak"];
+        )->.features;
+        (
+          relation["natural"="water"];
           relation["landuse"="forest"];
           relation["natural"="wood"];
-          node["natural"="peak"];
-        );
-        out geom qt;
+        )->.areas;
+        .features out tags geom qt;
+        .areas out geom qt;
         """
     }
 }
