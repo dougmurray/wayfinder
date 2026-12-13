@@ -20,6 +20,19 @@ struct HikeStore: Sendable {
     @concurrent
     func saveMap(_ map: OfflineMap) async throws { try save(map, to: mapURL) }
 
+    private var elevationURL: URL { directory.appending(path: "elevation.bin") }
+
+    @concurrent
+    func loadElevation() async -> ElevationGrid? {
+        (try? Data(contentsOf: elevationURL)).flatMap(ElevationGrid.init(encoded:))
+    }
+
+    @concurrent
+    func saveElevation(_ grid: ElevationGrid) async throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try grid.encoded().write(to: elevationURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
     private func load<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? Self.decoder.decode(type, from: data)

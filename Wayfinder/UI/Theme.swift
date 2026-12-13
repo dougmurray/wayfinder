@@ -1,27 +1,42 @@
 import CoreGraphics
 import SwiftUI
 
-/// A small, fixed palette. Everything on screen uses only these colors.
+/// Two colours. Every grey on screen is made by dithering these, never by mixing them.
+/// Black is the ground: on OLED iPhones black pixels are switched off, which saves battery.
 enum Palette {
-    static let ink = RGBA(0x1B, 0x1C, 0x22)       // outlines, text on light
-    static let night = RGBA(0x2A, 0x2D, 0x3A)     // app background
-    static let panel = RGBA(0x3D, 0x41, 0x52)     // panels
-    static let paper = RGBA(0xE9, 0xE1, 0xC3)     // map ground, text on dark
-    static let paperDark = RGBA(0xCF, 0xC4, 0x9F) // grid lines, shadows on paper
-    static let forest = RGBA(0x8F, 0xB0, 0x6A)
-    static let water = RGBA(0x5B, 0x8F, 0xC4)
-    static let trail = RGBA(0x8A, 0x55, 0x2E)
-    static let road = RGBA(0x6B, 0x6B, 0x74)
-    static let red = RGBA(0xD9, 0x48, 0x3B)       // track, north, Stop
-    static let redDark = RGBA(0x9A, 0x2B, 0x26)
-    static let redLight = RGBA(0xF0, 0x86, 0x70)
-    static let sun = RGBA(0xF2, 0xB5, 0x3A)
-    static let green = RGBA(0x5F, 0xA8, 0x4C)     // Start
+    static let ink = RGBA(0, 0, 0)
+    static let paper = RGBA(0xFF, 0xFF, 0xFF)
 }
 
 /// Size of one "art pixel" in points. Everything snaps to this grid.
 enum Pixel {
     static let size: CGFloat = 3
+}
+
+/// Ordered (Bayer 8×8) dithering: a tone in 0...1 becomes on/off pixels whose
+/// density matches the tone. Thresholds are keyed to world-anchored pixel
+/// coordinates so the pattern doesn't "swim" while the map pans.
+enum Dither {
+    private static let bayer8: [Double] = {
+        var m: [[Int]] = [[0]]
+        while m.count < 8 {
+            let s = m.count
+            m = (0..<(2 * s)).map { y in
+                (0..<(2 * s)).map { x in
+                    4 * m[y % s][x % s] + [[0, 2], [3, 1]][y / s][x / s]
+                }
+            }
+        }
+        return m.flatMap { $0 }.map { (Double($0) + 0.5) / 64 }
+    }()
+
+    static func threshold(_ x: Int, _ y: Int) -> Double {
+        bayer8[(y & 7) * 8 + (x & 7)]
+    }
+
+    static func on(_ tone: Double, _ x: Int, _ y: Int) -> Bool {
+        tone > threshold(x, y)
+    }
 }
 
 struct RGBA: Hashable, Sendable {
@@ -33,6 +48,8 @@ struct RGBA: Hashable, Sendable {
 
     var color: Color { Color(.sRGB, red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255, opacity: Double(a) / 255) }
     var cgColor: CGColor { CGColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: CGFloat(a) / 255) }
+
+    static let clear = RGBA(0, 0, 0, 0)
 }
 
 /// A tiny RGBA bitmap for drawing sprites pixel by pixel.
@@ -41,7 +58,7 @@ struct PixelCanvas {
     let height: Int
     private var bytes: [UInt8]
 
-    init(width: Int, height: Int, fill: RGBA = RGBA(0, 0, 0, 0)) {
+    init(width: Int, height: Int, fill: RGBA = .clear) {
         self.width = width
         self.height = height
         bytes = Array(repeating: 0, count: width * height * 4)
@@ -86,13 +103,32 @@ struct PixelCanvas {
 /// Shows a low-resolution CGImage scaled up with hard pixel edges.
 struct PixelImage: View {
     let image: CGImage?
+    var scale: CGFloat = Pixel.size
 
     var body: some View {
         if let image {
             Image(decorative: image, scale: 1)
                 .resizable()
                 .interpolation(.none)
-                .frame(width: CGFloat(image.width) * Pixel.size, height: CGFloat(image.height) * Pixel.size)
+                .frame(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+        }
+    }
+}
+
+/// A 50% checkerboard of art pixels, tiled: the app's "grey".
+struct DitherFill: View {
+    private static let tile: CGImage? = {
+        var c = PixelCanvas(width: 2, height: 2, fill: Palette.ink)
+        c[0, 0] = Palette.paper
+        c[1, 1] = Palette.paper
+        return c.makeImage()
+    }()
+
+    var body: some View {
+        if let tile = Self.tile {
+            Image(decorative: tile, scale: 1 / Pixel.size)
+                .resizable(resizingMode: .tile)
+                .interpolation(.none)
         }
     }
 }
@@ -132,7 +168,7 @@ struct NotchedRectangle: InsettableShape {
 
 extension View {
     /// Pixel panel: flat fill, hard 1-art-pixel outline, notched corners.
-    func pixelPanel(_ fill: RGBA = Palette.panel, border: RGBA = Palette.ink) -> some View {
+    func pixelPanel(_ fill: RGBA = Palette.ink, border: RGBA = Palette.paper) -> some View {
         background(NotchedRectangle().fill(fill.color))
             .overlay(NotchedRectangle().inset(by: Pixel.size / 2).stroke(border.color, lineWidth: Pixel.size))
     }
@@ -144,21 +180,68 @@ extension Font {
     }
 }
 
+/// Solid white key with black text (primary), or black with a white outline.
 struct PixelButtonStyle: ButtonStyle {
-    var fill: RGBA
-    var text: RGBA = Palette.paper
+    var filled = true
 
     func makeBody(configuration: Configuration) -> some View {
-        let pressed = configuration.isPressed
+        let inverted = filled != configuration.isPressed
         configuration.label
-            .font(.pixel(18))
-            .foregroundStyle(text.color)
-            .padding(.vertical, 10)
+            .font(.pixel(16))
+            .tracking(1.5)
+            .foregroundStyle((inverted ? Palette.ink : Palette.paper).color)
+            .padding(.vertical, 12)
             .padding(.horizontal, 14)
             .frame(maxWidth: .infinity)
-            .pixelPanel(fill)
-            // Hard drop shadow that disappears when pressed, like a physical key.
-            .background(NotchedRectangle().fill(Palette.ink.color).offset(x: Pixel.size, y: Pixel.size))
-            .offset(x: pressed ? Pixel.size : 0, y: pressed ? Pixel.size : 0)
+            .pixelPanel(inverted ? Palette.paper : Palette.ink, border: Palette.paper)
+    }
+}
+
+/// Press and hold to stop: a dithered bar fills while the finger stays down,
+/// so a bump in a pocket can't end the hike.
+struct HoldToStopButton: View {
+    var duration: Double = 1.5
+    var action: () -> Void
+
+    @State private var progress = 0.0
+    @State private var holding = false
+    @State private var completions = 0
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            GeometryReader { geo in
+                DitherFill()
+                    .frame(width: geo.size.width * progress)
+                    .clipped()
+            }
+            Text(holding ? "KEEP HOLDING" : "HOLD TO STOP")
+                .font(.pixel(16))
+                .tracking(1.5)
+                .foregroundStyle(Palette.paper.color)
+                .padding(.horizontal, 6)
+                .background(Palette.ink.color)
+                .frame(maxWidth: .infinity)
+        }
+        .frame(height: 48)
+        .clipShape(NotchedRectangle())
+        .pixelPanel(Palette.ink, border: Palette.paper)
+        .contentShape(Rectangle())
+        .onLongPressGesture(minimumDuration: duration, maximumDistance: 40) {
+            completions += 1
+            action()
+        } onPressingChanged: { pressing in
+            holding = pressing
+            if pressing {
+                withAnimation(.linear(duration: duration)) { progress = 1 }
+            } else {
+                withAnimation(.easeOut(duration: 0.15)) { progress = 0 }
+            }
+        }
+        .sensoryFeedback(.impact(weight: .heavy), trigger: completions)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Stop hike")
+        .accessibilityHint("Press and hold to stop tracking.")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { action() }
     }
 }

@@ -1,11 +1,13 @@
 import SwiftUI
 
-/// Pan/zoom map with the track, the hiker, and the "I'm here" correction mode.
+/// Pan/zoom fog-of-war map, with the compass drawn on the hiker and the
+/// "I'm here" correction mode.
 struct PixelMapView: View {
     let map: OfflineMap?
+    let elevation: ElevationGrid?
     let hike: HikeSession?
-    /// True heading for the hiker marker.
-    let trueHeading: Double?
+    /// Magnetic heading of the phone, for the travel beam; nil without a compass.
+    let magneticHeading: Double?
     var onCorrect: (MeterPoint) -> Void
 
     @State private var center: MeterPoint = .zero
@@ -21,9 +23,9 @@ struct PixelMapView: View {
         GeometryReader { geo in
             let viewport = viewport(for: geo.size)
             ZStack(alignment: .topLeading) {
-                MapLayer(map: map, hike: hike, viewport: viewport).equatable()
+                MapLayer(map: map, elevation: elevation, hike: hike, viewport: viewport).equatable()
                 if let hike {
-                    marker(hike: hike, viewport: viewport)
+                    compass(hike: hike, viewport: viewport)
                 }
                 if correcting {
                     crosshair.position(x: geo.size.width / 2, y: geo.size.height / 2)
@@ -37,8 +39,7 @@ struct PixelMapView: View {
             .overlay(alignment: .bottom) { bottomControls }
             .overlay(alignment: .topLeading) { scaleLabel(viewport) }
         }
-        .clipShape(NotchedRectangle())
-        .pixelPanel(Palette.paper)
+        .background(Palette.ink.color)
     }
 
     // MARK: - Layers
@@ -58,22 +59,27 @@ struct PixelMapView: View {
         )
     }
 
-    private func marker(hike: HikeSession, viewport: MapViewport) -> some View {
+    /// The compass sits on the hiker. The map is north-up, so magnetic north is
+    /// `declination` degrees clockwise from up, and the beam shows where the phone faces.
+    private func compass(hike: HikeSession, viewport: MapViewport) -> some View {
         let p = viewport.screenPixel(hike.position)
-        let half = Double(HikerSprite.size) / 2
-        return PixelImage(image: HikerSprite.render(trueHeading: hike.isActive ? trueHeading : nil))
+        let half = Double(CompassSprite.center)
+        let travel = hike.isActive ? magneticHeading.map { Bearing.normalized($0 + hike.declination) } : nil
+        return PixelImage(image: CompassSprite.render(northAngle: hike.declination, travelAngle: travel, beam: true))
             .offset(
-                x: ((p.x - half).rounded()) * Pixel.size,
-                y: ((p.y - half).rounded()) * Pixel.size
+                x: ((p.x - half).rounded(.down)) * Pixel.size,
+                y: ((p.y - half).rounded(.down)) * Pixel.size
             )
             .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     private var crosshair: some View {
         ZStack {
-            Rectangle().fill(Palette.ink.color).frame(width: Pixel.size, height: Pixel.size * 9)
-            Rectangle().fill(Palette.ink.color).frame(width: Pixel.size * 9, height: Pixel.size)
-            Rectangle().fill(Palette.red.color).frame(width: Pixel.size, height: Pixel.size)
+            Rectangle().fill(Palette.ink.color).frame(width: Pixel.size * 3, height: Pixel.size * 11)
+            Rectangle().fill(Palette.ink.color).frame(width: Pixel.size * 11, height: Pixel.size * 3)
+            Rectangle().fill(Palette.paper.color).frame(width: Pixel.size, height: Pixel.size * 9)
+            Rectangle().fill(Palette.paper.color).frame(width: Pixel.size * 9, height: Pixel.size)
         }
         .allowsHitTesting(false)
     }
@@ -83,12 +89,12 @@ struct PixelMapView: View {
     private var zoomControls: some View {
         VStack(spacing: 6) {
             MapButton(label: "+") { zoom(by: 0.5) }
+                .accessibilityLabel("Zoom in")
             MapButton(label: "−") { zoom(by: 2) }
+                .accessibilityLabel("Zoom out")
             if hike != nil {
-                MapButton(label: "◎", active: following) {
-                    following = true
-                }
-                .accessibilityLabel("Follow me")
+                MapButton(label: "◎", active: following) { following = true }
+                    .accessibilityLabel("Follow me")
             }
         }
         .padding(8)
@@ -99,51 +105,60 @@ struct PixelMapView: View {
         if correcting {
             HStack(spacing: 8) {
                 Button("CANCEL") { correcting = false }
-                    .buttonStyle(PixelButtonStyle(fill: Palette.panel))
+                    .buttonStyle(PixelButtonStyle(filled: false))
                 Button("SET HERE") {
                     onCorrect(center)
                     correcting = false
                     following = true
                 }
-                .buttonStyle(PixelButtonStyle(fill: Palette.red))
+                .buttonStyle(PixelButtonStyle())
             }
             .padding(10)
-        } else if hike?.isActive == true {
-            HStack {
-                Button("I'M HERE") {
-                    center = hike?.position ?? .zero
-                    following = false
-                    correcting = true
+        } else {
+            HStack(alignment: .bottom) {
+                if hike?.isActive == true {
+                    Button("I'M HERE") {
+                        center = hike?.position ?? .zero
+                        following = false
+                        correcting = true
+                    }
+                    .buttonStyle(PixelButtonStyle(filled: false))
+                    .fixedSize()
+                    .accessibilityHint("Move the map under the crosshair to where you really are, then tap Set Here.")
                 }
-                .buttonStyle(PixelButtonStyle(fill: Palette.panel))
-                .fixedSize()
-                .accessibilityHint("Move the map under the crosshair to where you really are, then tap Set Here.")
                 Spacer()
-                attribution
+                if map != nil || elevation != nil { attribution }
             }
             .padding(8)
-        } else if map != nil {
-            HStack { Spacer(); attribution }.padding(8)
         }
     }
 
     private var attribution: some View {
-        Text("© OpenStreetMap contributors")
-            .font(.system(size: 9, weight: .semibold, design: .monospaced))
-            .foregroundStyle(Palette.ink.color)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
-            .background(Palette.paper.color.opacity(0.85))
+        VStack(alignment: .trailing, spacing: 1) {
+            if map != nil { Text("© OpenStreetMap") }
+            if elevation != nil { Text("Terrain: Mapzen") }
+        }
+        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+        .foregroundStyle(Palette.paper.color)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 2)
+        .background(Palette.ink.color)
     }
 
     private func scaleLabel(_ vp: MapViewport) -> some View {
-        let spacing = MapRenderer.gridSpacing(metersPerPixel: vp.metersPerPixel)
-        let text = spacing >= 1_000 ? "GRID \(String(format: "%g", spacing / 1_000)) KM" : "GRID \(Int(spacing)) M"
-        return Text(text)
-            .font(.pixel(10))
-            .foregroundStyle(Palette.ink.color)
-            .padding(8)
-            .allowsHitTesting(false)
+        let meters = MapRenderer.gridSpacing(metersPerPixel: vp.metersPerPixel)
+        let text = meters >= 1_000 ? "\(String(format: "%g", meters / 1_000)) KM" : "\(Int(meters)) M"
+        let barWidth = meters / vp.metersPerPixel * Pixel.size
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(text).font(.pixel(11))
+            Rectangle().frame(width: barWidth, height: Pixel.size)
+        }
+        .foregroundStyle(Palette.paper.color)
+        .padding(6)
+        .background(Palette.ink.color)
+        .padding(8)
+        .allowsHitTesting(false)
+        .accessibilityLabel("Scale \(text)")
     }
 
     // MARK: - Gestures
@@ -180,22 +195,25 @@ struct PixelMapView: View {
     }
 }
 
-/// The rendered bitmap. Equatable so a compass tick (which only moves the
-/// marker) doesn't re-render the whole map.
+/// The rendered bitmap. Equatable so a compass tick (which only redraws the
+/// compass sprite) doesn't re-render the whole map.
 private struct MapLayer: View, Equatable {
     let map: OfflineMap?
+    let elevation: ElevationGrid?
     let hike: HikeSession?
     let viewport: MapViewport
 
     nonisolated static func == (a: MapLayer, b: MapLayer) -> Bool {
         a.viewport == b.viewport
             && a.map?.downloadedAt == b.map?.downloadedAt
+            && a.elevation?.origin == b.elevation?.origin
+            && a.elevation?.size == b.elevation?.size
             && a.hike?.id == b.hike?.id
             && a.hike?.points.count == b.hike?.points.count
     }
 
     var body: some View {
-        PixelImage(image: MapRenderer.render(map: map, hike: hike, viewport: viewport))
+        PixelImage(image: MapRenderer.render(map: map, elevation: elevation, hike: hike, viewport: viewport))
             .allowsHitTesting(false)
     }
 }
@@ -209,9 +227,9 @@ private struct MapButton: View {
         Button(action: action) {
             Text(label)
                 .font(.pixel(18))
-                .foregroundStyle((active ? Palette.paper : Palette.ink).color)
-                .frame(width: 36, height: 36)
-                .pixelPanel(active ? Palette.red : Palette.paper)
+                .foregroundStyle((active ? Palette.ink : Palette.paper).color)
+                .frame(width: 38, height: 38)
+                .pixelPanel(active ? Palette.paper : Palette.ink, border: Palette.paper)
         }
         .buttonStyle(.plain)
     }

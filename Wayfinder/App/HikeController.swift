@@ -6,7 +6,8 @@ import Observation
 /// Battery budget, in order of what runs when:
 /// - **Start:** GPS on for a few seconds (one fix + declination), then GPS off for good. Tracking
 ///   starts right away; the one map download runs in a background URLSession and the map
-///   appears when it lands (the Overpass server often takes 30–60 s).
+///   appears when it lands (the Overpass server often takes 30–60 s). Terrain tiles for relief
+///   shading download alongside it.
 /// - **Tracking, app open:** motion coprocessor (pedometer) + magnetometer (compass). No GPS, no network.
 /// - **Tracking, app asleep:** nothing of ours runs. The coprocessor still counts steps; on return we
 ///   query that history and lay it along the last heading as a dashed "estimated" segment.
@@ -26,6 +27,8 @@ final class HikeController {
     private(set) var phase: Phase = .idle
     private(set) var hike: HikeSession?
     private(set) var map: OfflineMap?
+    /// Terrain heights for relief shading and contour lines; nil until downloaded (the map then draws flat).
+    private(set) var elevation: ElevationGrid?
     var errorMessage: String?
     /// Why the map download gave up, shown next to a Retry button.
     private(set) var mapFailureReason: String?
@@ -55,6 +58,11 @@ final class HikeController {
                 let map = await store.loadMap()
                 guard let self, let map, map.origin == self.hike?.origin, self.map == nil else { return }
                 self.map = map
+            }
+            Task { [weak self, store] in
+                let grid = await store.loadElevation()
+                guard let self, let grid, grid.origin == self.hike?.origin, self.elevation == nil else { return }
+                self.elevation = grid
             }
         }
         downloader.onEvent = { [weak self] event in self?.handleMapEvent(event) }
@@ -129,6 +137,7 @@ final class HikeController {
             mapStatus: .downloading
         )
         map = nil
+        elevation = nil
         mapFailureReason = nil
         phase = .tracking
         persist(force: true)
@@ -138,18 +147,25 @@ final class HikeController {
 
     private func handleMapEvent(_ event: MapDownloader.Event) {
         switch event {
-        case .finished(let map):
+        case .map(let map):
             // Ignore a late download for an earlier hike.
             guard let hike, map.origin == hike.origin else { return }
             self.map = map
             self.hike?.mapStatus = .ready
             persist(force: true)
             Task { [store] in try? await store.saveMap(map) }
-        case .failed(let reason):
+        case .mapFailed(let reason):
             guard hike?.mapStatus == .downloading else { return }
             hike?.mapStatus = .failed
             mapFailureReason = reason
             persist(force: true)
+        case .elevation(let grid):
+            guard let hike, grid.origin == hike.origin else { return }
+            elevation = grid
+            Task { [store] in try? await store.saveElevation(grid) }
+        case .elevationFailed:
+            // The map works without relief shading; nothing to tell the hiker.
+            break
         }
     }
 

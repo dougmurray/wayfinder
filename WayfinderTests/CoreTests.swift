@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
 @testable import Wayfinder
 
@@ -165,5 +167,97 @@ struct OverpassQueryTests {
         #expect(q.contains(".features out tags geom qt;"))
         #expect(q.contains(".areas out geom qt;")) // relation outer rings need member geometry
         #expect(q.contains("[bbox:1.00000,2.00000,3.00000,4.00000]"))
+    }
+}
+
+struct ElevationTests {
+    @Test func terrariumHeightDecoding() {
+        // 0 m is (128, 0, 0); Rainier's summit area ~4392 m is (145, 40, 0).
+        #expect(TerrainTiles.height(r: 128, g: 0, b: 0) == 0)
+        #expect(TerrainTiles.height(r: 145, g: 40, b: 0) == 4_392)
+        #expect(TerrainTiles.height(r: 127, g: 246, b: 0) == -10)
+    }
+
+    @Test func decodesPNGWithoutColourShift() throws {
+        // A synthetic Terrarium tile: height rises 1 m per column from 1000 m.
+        let size = TerrainTiles.tileSize
+        var bytes = [UInt8](repeating: 255, count: size * size * 4)
+        for y in 0..<size {
+            for x in 0..<size {
+                let v = 32_768 + 1_000 + x
+                let i = (y * size + x) * 4
+                bytes[i] = UInt8(v >> 8); bytes[i + 1] = UInt8(v & 255); bytes[i + 2] = 0
+            }
+        }
+        let image = try #require(CGImage(
+            width: size, height: size, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: size * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: CGDataProvider(data: Data(bytes) as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        ))
+        let data = NSMutableData()
+        let dest = try #require(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, image, nil)
+        #expect(CGImageDestinationFinalize(dest))
+
+        let heights = try #require(TerrainTiles.decode(png: data as Data))
+        #expect(heights[0] == 1_000)
+        #expect(heights[255] == 1_255)
+        #expect(heights[100 * size + 17] == 1_017)
+    }
+
+    @Test func tilesCoverTheRadius() {
+        let tiles = TerrainTiles.tiles(around: GeoPoint(latitude: 46.85, longitude: -121.76), radius: 24_140)
+        #expect(tiles.count >= 9 && tiles.count <= 25)
+        // Rainier's summit tile at z11 (checked against the live server).
+        #expect(tiles.contains(TerrainTiles.Tile(z: 11, x: 331, y: 721)))
+    }
+
+    @Test func assembleAndInterpolate() throws {
+        let origin = GeoPoint(latitude: 46.85, longitude: -121.76)
+        let radius = 2_000.0
+        // Flat ground at 500 m across every tile.
+        var decoded: [TerrainTiles.Tile: [Float]] = [:]
+        for tile in TerrainTiles.tiles(around: origin, radius: radius) {
+            decoded[tile] = [Float](repeating: 500, count: 256 * 256)
+        }
+        let grid = TerrainTiles.assemble(origin: origin, radius: radius, tiles: decoded)
+        #expect(grid.size == 81)
+        #expect(grid.height(at: .zero) == 500)
+        #expect(grid.height(at: MeterPoint(x: 1_999, y: -1_999)) == 500)
+        #expect(grid.height(at: MeterPoint(x: 2_100, y: 0)) == nil)
+
+        // Round trip through the file format.
+        let copy = try #require(ElevationGrid(encoded: grid.encoded()))
+        #expect(copy.heights == grid.heights)
+        #expect(copy.origin == grid.origin && copy.spacing == grid.spacing)
+    }
+
+    @Test func bilinearBetweenSamples() {
+        let grid = ElevationGrid(origin: GeoPoint(latitude: 0, longitude: 0), spacing: 10, size: 3, heights: [
+            0, 10, 20,
+            0, 10, 20,
+            100, 110, 120,
+        ])
+        #expect(grid.height(at: MeterPoint(x: -5, y: -10)) == 5)
+        #expect(grid.height(at: MeterPoint(x: 0, y: 5)) == 60)
+    }
+}
+
+struct FogTests {
+    @Test func revealedNearHikerAndTrackOnly() {
+        let vp = MapViewport(center: .zero, metersPerPixel: 10, width: 200, height: 200)
+        let points = [
+            TrackPoint(position: .zero, time: Date(), source: .start),
+            TrackPoint(position: MeterPoint(x: 500, y: 0), time: Date(), source: .walked),
+        ]
+        let vis = MapRenderer.visibility(points: points, hiker: MeterPoint(x: 500, y: 0), viewport: vp)
+        func at(_ m: MeterPoint) -> Float {
+            let p = vp.screenPixel(m)
+            return vis[Int(p.y) * vp.width + Int(p.x)]
+        }
+        #expect(at(MeterPoint(x: 500, y: 0)) > 0.9)  // hiker
+        #expect(at(MeterPoint(x: 250, y: 0)) > 0.6)  // on the track
+        #expect(at(MeterPoint(x: 250, y: 800)) == 0) // far off the track: fog
     }
 }
