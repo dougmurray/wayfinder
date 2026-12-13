@@ -1,0 +1,55 @@
+name: Wayfinder
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+
+targets:
+  Wayfinder:
+    type: application
+    platform: iOS
+    sources: [Wayfinder]
+    info:
+      path: Wayfinder/Info.plist
+      properties:
+        CFBundleDisplayName: Wayfinder
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UIStatusBarStyle: UIStatusBarStyleLightContent
+        UIUserInterfaceStyle: Dark
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSLocationWhenInUseUsageDescription: >-
+          Wayfinder reads your location once, when you press Start, to download
+          the map around you. GPS is turned off again right after.
+        NSMotionUsageDescription: >-
+          Wayfinder counts your steps to track where you walk without GPS.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.wayfinder
+        TARGETED_DEVICE_FAMILY: "1"
+
+  WayfinderTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [WayfinderTests]
+    dependencies:
+      - target: Wayfinder
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  Wayfinder:
+    build:
+      targets:
+        Wayfinder: all
+    test:
+      targets: [WayfinderTests]

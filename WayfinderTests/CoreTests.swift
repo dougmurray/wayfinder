@@ -1,0 +1,128 @@
+import Foundation
+import Testing
+@testable import Wayfinder
+
+struct SolarCalculatorTests {
+    private func date(_ y: Int, _ m: Int, _ d: Int, tz: TimeZone) -> Date {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+        return cal.date(from: DateComponents(year: y, month: m, day: d, hour: 9))!
+    }
+
+    private func minutesOfDay(_ date: Date, tz: TimeZone) -> Int {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+        let c = cal.dateComponents([.hour, .minute], from: date)
+        return c.hour! * 60 + c.minute!
+    }
+
+    @Test func denverSummerSolstice() throws {
+        // Published (timeanddate / NOAA): sunrise 5:32, sunset 20:31 MDT.
+        let tz = TimeZone(identifier: "America/Denver")!
+        let sun = SolarCalculator.sunTimes(on: date(2024, 6, 20, tz: tz), latitude: 39.7392, longitude: -104.9903, timeZone: tz)
+        #expect(sun.kind == .normal)
+        let rise = try #require(sun.sunrise), set = try #require(sun.sunset)
+        #expect(abs(minutesOfDay(rise, tz: tz) - (5 * 60 + 32)) <= 3)
+        #expect(abs(minutesOfDay(set, tz: tz) - (20 * 60 + 31)) <= 3)
+    }
+
+    @Test func sydneyWinterStaysOnRequestedDay() throws {
+        // East longitude, southern hemisphere. Published: sunrise 7:00, sunset 16:54 AEST.
+        let tz = TimeZone(identifier: "Australia/Sydney")!
+        let day = date(2024, 6, 21, tz: tz)
+        let sun = SolarCalculator.sunTimes(on: day, latitude: -33.8688, longitude: 151.2093, timeZone: tz)
+        let rise = try #require(sun.sunrise), set = try #require(sun.sunset)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+        #expect(cal.isDate(rise, inSameDayAs: day))
+        #expect(abs(minutesOfDay(rise, tz: tz) - (7 * 60)) <= 3)
+        #expect(abs(minutesOfDay(set, tz: tz) - (16 * 60 + 54)) <= 3)
+    }
+
+    @Test func polarDayAndNight() {
+        let tz = TimeZone(identifier: "Europe/Oslo")!
+        let summer = SolarCalculator.sunTimes(on: date(2024, 6, 21, tz: tz), latitude: 69.65, longitude: 18.96, timeZone: tz)
+        let winter = SolarCalculator.sunTimes(on: date(2024, 12, 21, tz: tz), latitude: 69.65, longitude: 18.96, timeZone: tz)
+        #expect(summer.kind == .polarDay)
+        #expect(winter.kind == .polarNight)
+    }
+}
+
+struct DeadReckoningTests {
+    @Test func advancesAlongCompassBearings() {
+        let north = DeadReckoning.advance(.zero, distance: 10, trueHeading: 0)
+        let east = DeadReckoning.advance(.zero, distance: 10, trueHeading: 90)
+        let southWest = DeadReckoning.advance(.zero, distance: 10, trueHeading: 225)
+        #expect(abs(north.x) < 1e-9 && abs(north.y - 10) < 1e-9)
+        #expect(abs(east.x - 10) < 1e-9 && abs(east.y) < 1e-9)
+        #expect(southWest.x < 0 && southWest.y < 0 && abs(southWest.distance(to: .zero) - 10) < 1e-9)
+    }
+
+    @Test func headingAveragerHandlesWrapAround() throws {
+        var avg = HeadingAverager()
+        avg.add(350)
+        avg.add(10)
+        let mean = try #require(avg.mean)
+        #expect(min(mean, 360 - mean) < 1e-6)
+    }
+
+    @Test func consumeFallsBackAndResets() {
+        var avg = HeadingAverager()
+        #expect(avg.consume(fallback: 42) == 42)
+        avg.add(90)
+        #expect(avg.consume(fallback: 42).map { abs($0 - 90) < 1e-9 } == true)
+        #expect(avg.count == 0)
+    }
+
+    @Test func bearingHelpers() {
+        #expect(Bearing.normalized(-10) == 350)
+        #expect(Bearing.signed(350) == -10)
+        #expect(Bearing.compassPoint(44) == "NE")
+        #expect(Bearing.compassPoint(359) == "N")
+    }
+}
+
+struct ProjectionTests {
+    @Test func roundTripsAndScales() {
+        let proj = LocalProjection(origin: GeoPoint(latitude: 46.85, longitude: -121.76))
+        let p = GeoPoint(latitude: 46.95, longitude: -121.66)
+        let m = proj.toMeters(p)
+        let back = proj.toGeo(m)
+        #expect(abs(back.latitude - p.latitude) < 1e-9 && abs(back.longitude - p.longitude) < 1e-9)
+        // 0.1° of latitude ≈ 11.1 km.
+        #expect(abs(m.y - 11_119) < 20)
+    }
+}
+
+struct OfflineMapTests {
+    @Test func parsesOverpassResponse() throws {
+        let json = """
+        {"elements":[
+          {"type":"way","id":1,"tags":{"highway":"path"},
+           "geometry":[{"lat":46.85,"lon":-121.76},{"lat":46.851,"lon":-121.76},null]},
+          {"type":"way","id":2,"tags":{"highway":"service"},
+           "geometry":[{"lat":46.85,"lon":-121.76},{"lat":46.86,"lon":-121.76}]},
+          {"type":"relation","id":3,"tags":{"natural":"water","type":"multipolygon"},"members":[
+            {"type":"way","ref":9,"role":"outer","geometry":[{"lat":46.84,"lon":-121.75},{"lat":46.841,"lon":-121.75},{"lat":46.841,"lon":-121.751}]},
+            {"type":"way","ref":10,"role":"inner","geometry":[{"lat":46.84,"lon":-121.75},{"lat":46.8405,"lon":-121.75},{"lat":46.8405,"lon":-121.7505}]}
+          ]},
+          {"type":"node","id":4,"lat":46.8529,"lon":-121.7604,"tags":{"natural":"peak","name":"Mount Rainier","ele":"4392"}}
+        ]}
+        """
+        let response = try JSONDecoder().decode(OverpassResponse.self, from: Data(json.utf8))
+        let map = OfflineMap(overpass: response, origin: GeoPoint(latitude: 46.85, longitude: -121.76), radius: 1_000)
+
+        #expect(map.features.map(\.kind) == [.water, .trail]) // areas sorted first; service road ignored; inner ring skipped
+        let trail = try #require(map.features.last)
+        #expect(trail.coords == [0, 0, 0, 111])
+        #expect(map.peaks.first?.name == "Mount Rainier")
+    }
+
+    @Test func classifiesTags() {
+        #expect(OfflineMap.classify(["highway": "primary_link"]) == .majorRoad)
+        #expect(OfflineMap.classify(["highway": "track"]) == .track)
+        #expect(OfflineMap.classify(["waterway": "stream"]) == .stream)
+        #expect(OfflineMap.classify(["natural": "wood"]) == .forest)
+        #expect(OfflineMap.classify(["building": "yes"]) == nil)
+    }
+}

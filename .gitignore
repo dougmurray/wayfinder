@@ -19,3 +19,10 @@ tags
 
 # Persistent undo
 [._]*.un~
+
+# Xcode (project is generated from project.yml by XcodeGen)
+*.xcodeproj
+build/
+DerivedData/
+xcuserdata/
+.DS_Store
