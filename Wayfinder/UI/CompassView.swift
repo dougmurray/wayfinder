@@ -9,11 +9,15 @@ enum CompassSprite {
     static let size = 97
     static var center: Int { size / 2 }
 
+    /// Angles are degrees clockwise from the top of the screen.
     /// - Parameters:
-    ///   - northAngle: screen angle (degrees clockwise from up) of magnetic north.
+    ///   - needleAngle: where the octahedron's bright tip points: real magnetic north as seen
+    ///     from the phone, so it turns as the phone turns, like a hand-held compass.
+    ///   - northAngle: where the N marker sits on the ring: north on the map (or the needle's
+    ///     angle when there's no map). When the hiker faces north the two line up.
     ///   - travelAngle: screen angle the phone faces; nil hides the tick and beam.
     ///   - beam: draw the dithered beam toward `travelAngle`.
-    static func render(northAngle: Double, travelAngle: Double?, beam: Bool) -> CGImage? {
+    static func render(needleAngle: Double, northAngle: Double, travelAngle: Double?, beam: Bool) -> CGImage? {
         var canvas = PixelCanvas(width: size, height: size)
         let c = Double(center) + 0.5
         func dir(_ degrees: Double) -> SIMD2<Double> {
@@ -68,7 +72,7 @@ enum CompassSprite {
         }
 
         // Octahedron: four equatorial vertices (long north/south), apex toward the viewer.
-        let n = dir(northAngle), e = dir(northAngle + 90)
+        let n = dir(needleAngle), e = dir(needleAngle + 90)
         let tips = (north: n * 15, south: n * -15, east: e * 6.5, west: e * -6.5)
         let apex = SIMD3<Double>(0, 0, 7)
         let light = simd_normalize(SIMD3<Double>(-0.55, -0.65, 0.75))
@@ -124,7 +128,9 @@ struct CompassView: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            PixelImage(image: CompassSprite.render(northAngle: -(heading ?? 0), travelAngle: heading == nil ? nil : 0, beam: false))
+            PixelImage(image: CompassSprite.render(
+                needleAngle: -(heading ?? 0), northAngle: -(heading ?? 0), travelAngle: heading == nil ? nil : 0, beam: false
+            ))
             Text(label)
                 .font(.pixel(15))
                 .foregroundStyle(Palette.paper.color)

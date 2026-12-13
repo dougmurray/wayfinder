@@ -261,3 +261,27 @@ struct FogTests {
         #expect(at(MeterPoint(x: 250, y: 800)) == 0) // far off the track: fog
     }
 }
+
+struct CompassSpriteTests {
+    /// Pixels of the sprite as on/off, top row first.
+    private func pixels(_ image: CGImage?) throws -> [Bool] {
+        let image = try #require(image)
+        let data = try #require(image.dataProvider?.data) as Data
+        return stride(from: 0, to: data.count, by: 4).map { data[$0] > 127 }
+    }
+
+    @Test func needleTurnsWithHeadingButRingNorthStays() throws {
+        let c = CompassSprite.center
+        func lit(_ p: [Bool], _ dx: Int, _ dy: Int) -> Bool { p[(c + dy) * CompassSprite.size + c + dx] }
+
+        // Phone facing north: needle tip (12 px up) is lit; facing east, the tip swings to the left.
+        let facingNorth = try pixels(CompassSprite.render(needleAngle: 0, northAngle: 0, travelAngle: 0, beam: false))
+        let facingEast = try pixels(CompassSprite.render(needleAngle: -90, northAngle: 0, travelAngle: 90, beam: false))
+        #expect(lit(facingNorth, 0, -12))
+        #expect(!lit(facingEast, 0, -12))
+        #expect(lit(facingEast, -12, 0))
+
+        // The ring's N marker (map north) doesn't move with the phone.
+        #expect(lit(facingNorth, 0, -20) && lit(facingEast, 0, -20))
+    }
+}

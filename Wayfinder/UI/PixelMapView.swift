@@ -59,13 +59,16 @@ struct PixelMapView: View {
         )
     }
 
-    /// The compass sits on the hiker. The map is north-up, so magnetic north is
-    /// `declination` degrees clockwise from up, and the beam shows where the phone faces.
+    /// The compass sits on the hiker. The needle is a real compass: it points to magnetic
+    /// north from wherever the phone faces (−heading), so it turns with the phone. The map is
+    /// north-up, so the ring's N marker sits at magnetic north on the map (`declination`
+    /// clockwise from up), and the tick and beam show the facing direction on the map.
     private func compass(hike: HikeSession, viewport: MapViewport) -> some View {
         let p = viewport.screenPixel(hike.position)
         let half = Double(CompassSprite.center)
         let travel = hike.isActive ? magneticHeading.map { Bearing.normalized($0 + hike.declination) } : nil
-        return PixelImage(image: CompassSprite.render(northAngle: hike.declination, travelAngle: travel, beam: true))
+        let needle = magneticHeading.map { -$0 } ?? hike.declination
+        return PixelImage(image: CompassSprite.render(needleAngle: needle, northAngle: hike.declination, travelAngle: travel, beam: true))
             .offset(
                 x: ((p.x - half).rounded(.down)) * Pixel.size,
                 y: ((p.y - half).rounded(.down)) * Pixel.size
