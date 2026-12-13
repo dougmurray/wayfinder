@@ -26,6 +26,8 @@ xcodebuild -project Wayfinder.xcodeproj -scheme Wayfinder \
 
 No linter is configured.
 
+The app icon is generated, not hand-drawn: `python3 -I tools/make_icon.py Wayfinder/Assets.xcassets/AppIcon.appiconset/AppIcon.png` (needs Pillow; fixed seed, so the output is the same every run). Edit the script, not the PNG.
+
 Running in the simulator: the simulator has no compass or pedometer, so only Start (GPS fix + map download) and rendering can be checked there. Set a location with `xcrun simctl location <sim> set <lat>,<lon>`, grant it with `xcrun simctl privacy <sim> grant location com.example.wayfinder`, and launch with `-autostart` (DEBUG only, handled in `WayfinderApp.swift`) to press Start automatically. Saved state lives in the app container under `Library/Application Support/Wayfinder/` (`current-hike.json`, `map.json`, `elevation.bin`).
 
 ## Architecture
