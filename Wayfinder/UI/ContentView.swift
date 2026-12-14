@@ -13,7 +13,7 @@ struct ContentView: View {
             divider
             footer
         }
-        .background(Palette.ink.color.ignoresSafeArea())
+        .background(Palette.ground.color.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .alert(
             "Something went wrong",
@@ -29,41 +29,42 @@ struct ContentView: View {
         }
     }
 
-    /// A dotted rule, one art pixel tall.
     private var divider: some View {
-        DitherFill()
-            .frame(height: Pixel.size)
+        Rectangle()
+            .fill(Palette.rule.color)
+            .frame(height: 1)
             .accessibilityHidden(true)
     }
 
     // MARK: - Header: stopwatch + sun
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
+        HStack(alignment: .firstTextBaseline, spacing: 14) {
             Stopwatch(hike: controller.hike)
             Spacer()
             sunLabel(rising: true, controller.hike?.sun.sunrise)
             sunLabel(rising: false, controller.hike?.sun.sunset)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
     }
 
     private func sunLabel(rising: Bool, _ date: Date?) -> some View {
-        HStack(spacing: 4) {
-            PixelImage(image: SunSprite.image(rising: rising))
+        HStack(spacing: 5) {
+            Image(systemName: rising ? "sunrise" : "sunset")
+                .font(.system(size: 13))
             Text(sunText(date, controller.hike?.sun.kind))
-                .font(.pixel(15))
-                .foregroundStyle(Palette.paper.color)
+                .font(.hud(14))
         }
+        .foregroundStyle(Palette.sun.color)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(rising ? "Sunrise" : "Sunset") \(sunText(date, controller.hike?.sun.kind))")
     }
 
     private func sunText(_ date: Date?, _ kind: SunTimes.Kind?) -> String {
         switch kind {
-        case .polarDay: "ALL DAY"
-        case .polarNight: "NONE"
+        case .polarDay: "All day"
+        case .polarNight: "None"
         default: date?.formatted(date: .omitted, time: .shortened) ?? "--:--"
         }
     }
@@ -74,7 +75,7 @@ struct ContentView: View {
     private var mapArea: some View {
         ZStack {
             if let hike = controller.hike {
-                PixelMapView(
+                HikeMapView(
                     map: controller.map,
                     elevation: controller.elevation,
                     hike: hike,
@@ -86,11 +87,9 @@ struct ContentView: View {
                 placeholder
             }
             if case .starting(let message) = controller.phase {
-                Text(message.uppercased())
-                    .font(.pixel(16))
-                    .foregroundStyle(Palette.paper.color)
-                    .padding(14)
-                    .pixelPanel()
+                MapChip {
+                    Text(message).font(.hud(16))
+                }
             }
         }
         .frame(maxHeight: .infinity)
@@ -101,52 +100,45 @@ struct ContentView: View {
     private func mapStatusChip(_ hike: HikeSession) -> some View {
         switch hike.mapStatus {
         case .downloading where controller.map == nil:
-            Text("DOWNLOADING MAP…")
-                .font(.pixel(12))
-                .foregroundStyle(Palette.paper.color)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .pixelPanel()
+            MapChip { Text("Downloading map…") }
                 .padding(.top, 10)
                 .accessibilityLabel("Map downloading. Tracking has already started.")
         case .failed:
             Button {
                 controller.retryMap()
             } label: {
-                VStack(spacing: 2) {
-                    Text("NO MAP · TAP TO RETRY")
-                        .font(.pixel(12))
-                    if let reason = controller.mapFailureReason {
-                        Text(reason)
-                            .font(.pixel(9))
-                            .multilineTextAlignment(.center)
+                MapChip(tint: Palette.accentText) {
+                    VStack(spacing: 2) {
+                        Text("No map · tap to retry")
+                        if let reason = controller.mapFailureReason {
+                            Text(reason)
+                                .font(.hud(10))
+                                .foregroundStyle(Palette.textDim.color)
+                                .multilineTextAlignment(.center)
+                        }
                     }
                 }
-                .foregroundStyle(Palette.ink.color)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .pixelPanel(Palette.paper, border: Palette.ink)
             }
             .buttonStyle(.plain)
             .padding(.top, 10)
-            .padding(.horizontal, 56)
+            .padding(.horizontal, 60)
         default:
             EmptyView()
         }
     }
 
     private var placeholder: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 20) {
             Spacer()
             CompassView(heading: controller.heading.magneticHeading)
-            Text("Press START at the trailhead.\nWayfinder takes one GPS fix and\nstarts tracking your steps.\nThe map downloads meanwhile.")
-                .font(.pixel(12))
+            Text("Press Start at the trailhead.\nWayfinder takes one GPS fix and\nstarts tracking your steps.\nThe map downloads meanwhile.")
+                .font(.hud(12))
                 .multilineTextAlignment(.center)
-                .foregroundStyle(Palette.paper.color.opacity(0.75))
+                .foregroundStyle(Palette.textDim.color)
             if !controller.pedometerAvailable {
                 Text("Step counting isn't available on this device.")
-                    .font(.pixel(11))
-                    .foregroundStyle(Palette.paper.color)
+                    .font(.hud(11))
+                    .foregroundStyle(Palette.accentText.color)
             }
             Spacer()
         }
@@ -157,17 +149,17 @@ struct ContentView: View {
     // MARK: - Footer: stats + start/stop
 
     private var footer: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             HStack {
-                stat(distanceText, "MI")
+                stat(distanceText, "mi")
                 Spacer()
-                stat((controller.hike?.steps ?? 0).formatted(), "STP")
+                stat((controller.hike?.steps ?? 0).formatted(), "stp")
                 Spacer()
                 stat(headingText, nil)
             }
             actionButton
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 12)
     }
 
@@ -184,14 +176,14 @@ struct ContentView: View {
     private var actionButton: some View {
         switch controller.phase {
         case .idle:
-            Button("START") { controller.start() }
-                .buttonStyle(PixelButtonStyle())
+            Button("Start") { controller.start() }
+                .buttonStyle(HUDButtonStyle())
         case .stopped:
-            Button("START") { confirmRestart = true }
-                .buttonStyle(PixelButtonStyle())
+            Button("Start") { confirmRestart = true }
+                .buttonStyle(HUDButtonStyle())
         case .starting:
-            Button("CANCEL") { controller.cancelStart() }
-                .buttonStyle(PixelButtonStyle(filled: false))
+            Button("Cancel") { controller.cancelStart() }
+                .buttonStyle(HUDButtonStyle(filled: false))
         case .tracking:
             HoldToStopButton { Task { await controller.stop() } }
         }
@@ -200,12 +192,12 @@ struct ContentView: View {
     private func stat(_ value: String, _ unit: String?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
             Text(value)
-                .font(.pixel(18))
-                .foregroundStyle(Palette.paper.color)
+                .font(.hud(20))
+                .foregroundStyle(Palette.text.color)
             if let unit {
                 Text(unit)
-                    .font(.pixel(11))
-                    .foregroundStyle(Palette.paper.color.opacity(0.6))
+                    .font(.hud(13))
+                    .foregroundStyle(Palette.textDim.color)
             }
         }
         .accessibilityElement(children: .combine)
@@ -230,43 +222,9 @@ private struct Stopwatch: View {
     private func label(_ seconds: TimeInterval) -> some View {
         let s = Int(max(0, seconds))
         return Text(String(format: "%02d:%02d:%02d", s / 3600, s / 60 % 60, s % 60))
-            .font(.pixel(24))
-            .foregroundStyle(Palette.paper.color)
+            .font(.hud(26, weight: .light))
+            .tracking(1)
+            .foregroundStyle(Palette.text.color)
             .monospacedDigit()
-    }
-}
-
-/// 9×6 sun on a horizon, with an up or down arrow. White on black.
-private enum SunSprite {
-    static func image(rising: Bool) -> CGImage? {
-        rising ? rise : set
-    }
-
-    private static let rise = draw(rising: true)
-    private static let set = draw(rising: false)
-
-    private static func draw(rising: Bool) -> CGImage? {
-        let rows = rising ? [
-            "....A....",
-            "...AAA...",
-            ".........",
-            "..S.S.S..",
-            ".S.S.S.S.",
-            "HHHHHHHHH",
-        ] : [
-            "..S.S.S..",
-            ".S.S.S.S.",
-            "HHHHHHHHH",
-            ".........",
-            "...AAA...",
-            "....A....",
-        ]
-        var canvas = PixelCanvas(width: 9, height: rows.count)
-        for (y, row) in rows.enumerated() {
-            for (x, ch) in row.enumerated() where ch != "." {
-                canvas[x, y] = Palette.paper
-            }
-        }
-        return canvas.makeImage()
     }
 }

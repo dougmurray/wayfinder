@@ -1,7 +1,8 @@
 import CoreGraphics
 import Foundation
+import SwiftUI
 
-/// What part of the world the map shows, in art pixels.
+/// What part of the world the map shows, in terrain pixels (`MapRenderer.pointsPerPixel` points each).
 struct MapViewport: Hashable {
     var center: MeterPoint
     var metersPerPixel: Double
@@ -16,10 +17,16 @@ struct MapViewport: Hashable {
         )
     }
 
-    /// Screen coordinates in art pixels (origin top-left, y down).
+    /// Screen coordinates in terrain pixels (origin top-left, y down).
     func screenPixel(_ p: MeterPoint) -> CGPoint {
         let b = bitmapPoint(p)
         return CGPoint(x: b.x, y: Double(height) - b.y)
+    }
+
+    /// Screen coordinates in points, for SwiftUI overlays and the vector line layer.
+    func screenPoint(_ p: MeterPoint) -> CGPoint {
+        let s = screenPixel(p)
+        return CGPoint(x: s.x * MapRenderer.pointsPerPixel, y: s.y * MapRenderer.pointsPerPixel)
     }
 
     /// Centre of screen pixel (px, py), top-left origin, in local meters.
@@ -30,13 +37,6 @@ struct MapViewport: Hashable {
         )
     }
 
-    /// World-anchored index of the top-left pixel. Dither thresholds and textures are keyed
-    /// to it so they stay put on the ground instead of crawling while the map pans.
-    var anchor: (x: Int, y: Int) {
-        (Int((center.x / metersPerPixel).rounded()) - width / 2,
-         Int((-center.y / metersPerPixel).rounded()) - height / 2)
-    }
-
     /// Visible area in meters, with a margin so lines entering from off-screen still draw.
     var visibleBounds: (minX: Double, minY: Double, maxX: Double, maxY: Double) {
         let hw = Double(width) / 2 * metersPerPixel + 4 * metersPerPixel
@@ -45,18 +45,23 @@ struct MapViewport: Hashable {
     }
 }
 
-/// Draws the "fog of war" map: dithered relief terrain that is only revealed
-/// around the hiker and along where they've walked, with trails, water and the
-/// breadcrumb trail on top. Output is a pure black-and-white bitmap at art-pixel
-/// resolution, which `PixelImage` scales up with hard edges.
+/// Draws the "Dusk relief" map in two layers:
+/// - `terrain`: a small colour bitmap (2 pt per pixel, scaled up smoothly) with land coloured by
+///   height, hillshade, contours, forest and water, then greyed and darkened away from where the
+///   hiker is and has been ("fog of war", but the map stays readable everywhere);
+/// - `lines`: trails, roads, rivers, breadcrumbs as vector paths in points, drawn by a SwiftUI
+///   `Canvas` on top so they stay crisp at any zoom.
 enum MapRenderer {
-    /// A round distance that spans ~25+ art pixels; used for the scale label.
+    /// Points per terrain pixel. The terrain is smooth, so it needn't be full resolution.
+    static let pointsPerPixel: CGFloat = 2
+
+    /// A round distance that spans ~25+ terrain pixels; used for the scale label.
     static func gridSpacing(metersPerPixel: Double) -> Double {
         let steps: [Double] = [50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000]
         return steps.first { $0 / metersPerPixel >= 25 } ?? 20_000
     }
 
-    /// Contour spacing for the zoom level; every 5th line is an index contour, drawn brighter.
+    /// Contour spacing for the zoom level; every 5th line is an index contour, drawn stronger.
     static func contourInterval(metersPerPixel: Double) -> Double {
         switch metersPerPixel {
         case ..<3: 10
@@ -67,30 +72,28 @@ enum MapRenderer {
         }
     }
 
-    static func render(map: OfflineMap?, elevation: ElevationGrid?, hike: HikeSession?, viewport vp: MapViewport) -> CGImage? {
+    // MARK: - Terrain
+
+    static func terrain(map: OfflineMap?, elevation: ElevationGrid?, hike: HikeSession?, viewport vp: MapViewport) -> CGImage? {
         let w = vp.width, h = vp.height
         guard w > 0, h > 0 else { return nil }
-        let anchor = vp.anchor
         let vis = visibility(points: hike?.points ?? [], hiker: hike?.position, viewport: vp, everywhere: hike == nil)
         let masks = map.map { areaMasks($0, vp) }
-        let lines = map.map { lineMasks($0, vp) }
         let heights = elevation.map { grid in
             (0..<(w * h)).map { i in grid.height(at: vp.meters(px: i % w, py: i / w)) ?? .nan }
         }
+        let low = elevation?.low ?? 0
+        let span = max(1, (elevation?.high ?? 1) - low)
         let mpp = vp.metersPerPixel
         let interval = contourInterval(metersPerPixel: mpp)
         // Light from the north-west, the cartographic convention, so hills read as raised.
         let sun = (x: -0.6, y: 0.6, z: 0.53)
 
-        var out = [UInt8](repeating: 0, count: w * h)
+        var out = [UInt8](repeating: 255, count: w * h * 4)
         for py in 0..<h {
             for px in 0..<w {
                 let i = py * w + px
-                let gx = anchor.x + px, gy = anchor.y + py
-                // Sharpen the edge of the light so the fog is properly black, not a faint speckle.
-                let light = Double(max(0, (vis[i] - 0.15) / 0.85))
-                var tone = 0.33
-                var ghost = false
+                var c = Colour(Palette.flatGround)
 
                 if let heights, !heights[i].isNaN {
                     let hc = heights[i]
@@ -98,71 +101,87 @@ enum MapRenderer {
                         let v = heights[min(max(y, 0), h - 1) * w + min(max(x, 0), w - 1)]
                         return v.isNaN ? hc : v
                     }
-                    let dzdx = (at(px + 1, py) - at(px - 1, py)) / (2 * mpp)
-                    let dzdn = (at(px, py - 1) - at(px, py + 1)) / (2 * mpp)
-                    let k = 4.0 // vertical exaggeration, so gentle slopes still read
-                    let n = (x: -dzdx * k, y: -dzdn * k, z: 1.0)
-                    let shade = max(0, (n.x * sun.x + n.y * sun.y + n.z * sun.z) / sqrt(n.x * n.x + n.y * n.y + 1))
-                    // Flat ground scores ~0.53; spread the difference so slopes facing the light
-                    // stand out from those facing away.
-                    tone = min(0.85, max(0.02, 0.26 + (shade - 0.53) * 1.4))
+                    c = ramp((hc - low) / span)
+
+                    // Slope measured across at least one grid cell: neighbouring pixels inside one
+                    // bilinear cell share a slope, which shades as visible squares when zoomed in.
+                    let m = vp.meters(px: px, py: py)
+                    let d = max(mpp, elevation?.spacing ?? mpp)
+                    func hAt(_ dx: Double, _ dy: Double) -> Double {
+                        elevation?.height(at: MeterPoint(x: m.x + dx, y: m.y + dy)) ?? hc
+                    }
+                    let dzdx = (hAt(d, 0) - hAt(-d, 0)) / (2 * d)
+                    let dzdn = (hAt(0, d) - hAt(0, -d)) / (2 * d)
+                    let k = 3.0 // vertical exaggeration, so gentle slopes still read
+                    let n = (x: -dzdx * k, y: -dzdn * k)
+                    let shade = max(0, (n.x * sun.x + n.y * sun.y + sun.z) / sqrt(n.x * n.x + n.y * n.y + 1))
+                    c = c.scaled(0.55 + 0.8 * shade) // flat ground (~0.53) stays close to the ramp colour
 
                     let band = (hc / interval).rounded(.down)
                     let right = (at(px + 1, py) / interval).rounded(.down)
                     let below = (at(px, py + 1) / interval).rounded(.down)
                     if band != right || band != below {
                         let isIndex = Int(max(band, right, below)) % 5 == 0
-                        tone = max(tone, isIndex ? 1.0 : 0.7)
-                        // Index contours stay faintly visible in the fog, so the land's shape reads ahead.
-                        ghost = isIndex && ((gx + gy) % 4 + 4) % 4 == 0
+                        c = c.mixed(Colour(Palette.contour), isIndex ? 0.45 : 0.2)
                     }
                 }
 
                 if let masks {
-                    if masks.forest[i] > 0 {
-                        tone *= 0.62
-                        if hash(gx, gy) > 0.9 { tone += 0.35 }
-                    }
-                    if masks.water[i] > 0 {
-                        tone = ((gy % 3) + 3) % 3 == 0 ? 0.6 : 0.03
-                    }
+                    if masks.forest[i] > 0 { c = c.mixed(Colour(Palette.forest), 0.4) }
+                    if masks.water[i] > 0 { c = Colour(Palette.water) }
                 }
 
-                out[i] = Dither.on(tone * light, gx, gy) || (ghost && light < 0.3) ? 255 : 0
+                // Fog: far from the hiker and the track, desaturate toward the fog colour and darken.
+                let v = Double(vis[i])
+                let grey = (c.r + c.g + c.b) / 3
+                let faded = c.mixed(Colour(grey, grey, grey), 0.45).mixed(Colour(Palette.fog), 0.3)
+                c = faded.mixed(c, v).scaled(0.72 + 0.28 * v)
+
+                out[i * 4] = UInt8(clamping: Int(c.r.rounded()))
+                out[i * 4 + 1] = UInt8(clamping: Int(c.g.rounded()))
+                out[i * 4 + 2] = UInt8(clamping: Int(c.b.rounded()))
             }
         }
-
-        if let lines {
-            for i in 0..<(w * h) {
-                let revealed = vis[i] > 0.25
-                if lines.line[i] > 0 {
-                    // Out in the fog, trails, rivers and main roads stay visible as sparse dots.
-                    let gx = anchor.x + i % w, gy = anchor.y + i / w
-                    if revealed || (lines.line[i] == 255 && ((gx + gy) % 3 + 3) % 3 == 0) { out[i] = 255 }
-                } else if lines.halo[i] > 0 && revealed {
-                    out[i] = 0
-                }
-            }
-        }
-
-        if let hike { drawTrack(&out, hike, vp) }
 
         guard let provider = CGDataProvider(data: Data(out) as CFData) else { return nil }
         return CGImage(
-            width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: w,
-            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
-            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+            width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
         )
+    }
+
+    /// Height ramp colour for a height normalized to 0...1 over the downloaded area.
+    static func ramp(_ t: Double) -> Colour {
+        let t = min(1, max(0, t))
+        let stops = Palette.heightRamp
+        for k in 1..<stops.count where t <= stops[k].0 {
+            let (t0, c0) = stops[k - 1], (t1, c1) = stops[k]
+            return Colour(c0).mixed(Colour(c1), (t - t0) / (t1 - t0))
+        }
+        return Colour(stops[stops.count - 1].1)
+    }
+
+    /// An RGB colour in 0...255 floating point, for blending.
+    struct Colour: Equatable {
+        var r, g, b: Double
+        init(_ r: Double, _ g: Double, _ b: Double) { self.r = r; self.g = g; self.b = b }
+        init(_ c: RGBA) { self.init(Double(c.r), Double(c.g), Double(c.b)) }
+        func mixed(_ o: Colour, _ t: Double) -> Colour {
+            Colour(r + (o.r - r) * t, g + (o.g - g) * t, b + (o.b - b) * t)
+        }
+        func scaled(_ k: Double) -> Colour { Colour(r * k, g * k, b * k) }
     }
 
     // MARK: - Fog of war
 
-    /// Art pixels over which the light falls off (to 1/e) around the hiker and along the track.
-    static let hikerRevealRadius = 30.0
-    static let trackRevealRadius = 9.0
+    /// Terrain pixels over which the light falls off (to 1/e) around the hiker and along the track.
+    static let hikerRevealRadius = 45.0
+    static let trackRevealRadius = 14.0
 
-    /// How much of each pixel is revealed (0 = black fog, 1 = fully visible).
-    /// Bright around the hiker, dimmer along the walked track, nothing elsewhere.
+    /// How much of each pixel is revealed (0 = fog, 1 = fully visible).
+    /// Bright around the hiker, a little dimmer along the walked track, fog elsewhere.
     static func visibility(points: [TrackPoint], hiker: MeterPoint?, viewport vp: MapViewport, everywhere: Bool = false) -> [Float] {
         let w = vp.width, h = vp.height
         var vis = [Float](repeating: everywhere ? 1 : 0, count: w * h)
@@ -194,11 +213,11 @@ enum MapRenderer {
             let steps = max(1, Int(length / (trackRadius / 2)))
             for s in 0...steps {
                 let t = Double(s) / Double(steps)
-                stamp(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t), radius: trackRadius, strength: 0.8)
+                stamp(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t), radius: trackRadius, strength: 0.85)
             }
         }
         if points.count == 1, let only = points.first {
-            stamp(vp.screenPixel(only.position), radius: trackRadius, strength: 0.8)
+            stamp(vp.screenPixel(only.position), radius: trackRadius, strength: 0.85)
         }
         if let hiker {
             stamp(vp.screenPixel(hiker), radius: hikerRadius, strength: 1)
@@ -206,7 +225,7 @@ enum MapRenderer {
         return vis
     }
 
-    // MARK: - Map features
+    // MARK: - Area masks
 
     private static func grayContext(_ w: Int, _ h: Int) -> CGContext? {
         let ctx = CGContext(
@@ -214,10 +233,7 @@ enum MapRenderer {
             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
         )
         ctx?.setShouldAntialias(false)
-        ctx?.setAllowsAntialiasing(false)
-        ctx?.setLineCap(.square)
         ctx?.setFillColor(gray: 1, alpha: 1)
-        ctx?.setStrokeColor(gray: 1, alpha: 1)
         return ctx
     }
 
@@ -245,91 +261,129 @@ enum MapRenderer {
         }
         for f in map.features where f.kind.isArea && visible(f, vp) {
             let ctx = f.kind == .forest ? forest : water
-            ctx.addPath(makePath(f.coords, vp, closed: true))
+            let path = CGMutablePath()
+            var first = true
+            for i in 0..<(f.coords.count / 2) {
+                let p = vp.bitmapPoint(MeterPoint(x: Double(f.coords[2 * i]), y: Double(f.coords[2 * i + 1])))
+                if first { path.move(to: p); first = false } else { path.addLine(to: p) }
+            }
+            path.closeSubpath()
+            ctx.addPath(path)
             ctx.fillPath()
         }
         return (bytes(forest), bytes(water))
     }
 
-    private static func lineMasks(_ map: OfflineMap, _ vp: MapViewport) -> (line: [UInt8], halo: [UInt8]) {
-        guard let line = grayContext(vp.width, vp.height), let halo = grayContext(vp.width, vp.height) else {
-            return ([UInt8](repeating: 0, count: vp.width * vp.height), [UInt8](repeating: 0, count: vp.width * vp.height))
-        }
+    // MARK: - Vector lines
+
+    struct Lines {
+        var streams = Path(), rivers = Path(), minorRoads = Path(), majorRoads = Path()
+        var tracks = Path(), trails = Path()
+        var peaks: [CGPoint] = []
+    }
+
+    /// Line features in screen points, culled to the viewport and with points closer than
+    /// ~1.5 pt merged (the main cost when zoomed out).
+    static func lines(map: OfflineMap, viewport vp: MapViewport) -> Lines {
+        var out = Lines()
         let farOut = vp.metersPerPixel > 30
         for f in map.features where !f.kind.isArea && visible(f, vp) {
             if farOut && f.kind == .stream { continue }
-            let (width, dash): (CGFloat, [CGFloat]) = switch f.kind {
-            case .river, .majorRoad: (2, [])
-            case .stream, .minorRoad: (1, [])
-            case .track: (1, [3, 1])
-            case .trail: (1, [2, 2])
-            case .forest, .water: (1, [])
+            var path = Path()
+            var last: CGPoint?
+            let count = f.coords.count / 2
+            for i in 0..<count {
+                let p = vp.screenPoint(MeterPoint(x: Double(f.coords[2 * i]), y: Double(f.coords[2 * i + 1])))
+                if let l = last {
+                    if i != count - 1, abs(p.x - l.x) < 1.5, abs(p.y - l.y) < 1.5 { continue }
+                    path.addLine(to: p)
+                } else {
+                    path.move(to: p)
+                }
+                last = p
             }
-            // 255 = also drawn faintly in the fog; 128 = only where revealed.
-            let ghost: CGFloat = [.trail, .river, .majorRoad].contains(f.kind) ? 1 : 0.5
-            let path = makePath(f.coords, vp, closed: false)
-            halo.addPath(path)
-            halo.setLineWidth(width + 2)
-            halo.setLineDash(phase: 0, lengths: [])
-            halo.strokePath()
-            line.setStrokeColor(gray: ghost, alpha: 1)
-            line.addPath(path)
-            line.setLineWidth(width)
-            line.setLineDash(phase: 0, lengths: dash)
-            line.strokePath()
+            switch f.kind {
+            case .stream: out.streams.addPath(path)
+            case .river: out.rivers.addPath(path)
+            case .minorRoad: out.minorRoads.addPath(path)
+            case .majorRoad: out.majorRoads.addPath(path)
+            case .track: out.tracks.addPath(path)
+            case .trail: out.trails.addPath(path)
+            case .forest, .water: break
+            }
         }
+        let size = CGSize(width: CGFloat(vp.width) * pointsPerPixel, height: CGFloat(vp.height) * pointsPerPixel)
         for peak in map.peaks {
-            let p = vp.bitmapPoint(MeterPoint(x: Double(peak.x), y: Double(peak.y)))
-            let x = p.x.rounded(.down), y = p.y.rounded(.down)
-            guard x >= -3, y >= -3, x <= Double(vp.width) + 3, y <= Double(vp.height) + 3 else { continue }
-            halo.fill(CGRect(x: x - 3, y: y - 2, width: 7, height: 5))
-            line.setFillColor(gray: 1, alpha: 1)
-            line.fill(CGRect(x: x - 2, y: y - 1, width: 5, height: 1))
-            line.fill(CGRect(x: x - 1, y: y, width: 3, height: 1))
-            line.fill(CGRect(x: x, y: y + 1, width: 1, height: 1))
+            let p = vp.screenPoint(MeterPoint(x: Double(peak.x), y: Double(peak.y)))
+            if p.x > -8, p.y > -8, p.x < size.width + 8, p.y < size.height + 8 { out.peaks.append(p) }
         }
-        return (bytes(line), bytes(halo))
+        return out
     }
 
-    private static func makePath(_ coords: [Int32], _ vp: MapViewport, closed: Bool) -> CGPath {
-        let path = CGMutablePath()
-        var last: CGPoint?
-        let count = coords.count / 2
-        for i in 0..<count {
-            let p = vp.bitmapPoint(MeterPoint(x: Double(coords[2 * i]), y: Double(coords[2 * i + 1])))
-            if let l = last {
-                // Skip points that land within the same art pixel: the main cost when zoomed out.
-                if i != count - 1, abs(p.x - l.x) < 1, abs(p.y - l.y) < 1 { continue }
-                path.addLine(to: p)
-            } else {
-                path.move(to: p)
+    /// Draws lines, peaks and the breadcrumb trail into a SwiftUI canvas.
+    static func drawOverlay(_ ctx: inout GraphicsContext, lines: Lines?, hike: HikeSession?, viewport vp: MapViewport) {
+        let round = StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round)
+        func stroke(_ path: Path, _ colour: RGBA, _ width: CGFloat, dash: [CGFloat] = [], halo: Bool = false) {
+            guard !path.isEmpty else { return }
+            if halo {
+                var s = round; s.lineWidth = width + 2.5
+                ctx.stroke(path, with: .color(Palette.lineHalo.color), style: s)
             }
-            last = p
+            var s = round; s.lineWidth = width; s.dash = dash
+            if !dash.isEmpty { s.lineCap = .butt }
+            ctx.stroke(path, with: .color(colour.color), style: s)
         }
-        if closed { path.closeSubpath() }
-        return path
-    }
 
-    /// Cheap stable per-pixel noise in 0...1, for forest speckle.
-    private static func hash(_ x: Int, _ y: Int) -> Double {
-        var n = UInt32(truncatingIfNeeded: x &* 73_856_093 ^ y &* 19_349_663)
-        n ^= n >> 13
-        n &*= 0x5BD1_E995
-        n ^= n >> 15
-        return Double(n & 0xFFFF) / 65_535
+        if let lines {
+            stroke(lines.streams, Palette.river, 1)
+            stroke(lines.rivers, Palette.river, 2.2)
+            stroke(lines.minorRoads, Palette.road, 1.2, halo: true)
+            stroke(lines.majorRoads, Palette.road, 2.2, halo: true)
+            stroke(lines.tracks, Palette.trail, 1.4, dash: [8, 4], halo: true)
+            stroke(lines.trails, Palette.trail, 1.6, dash: [5, 3.5], halo: true)
+            for p in lines.peaks {
+                var tri = Path()
+                tri.move(to: CGPoint(x: p.x, y: p.y - 5))
+                tri.addLine(to: CGPoint(x: p.x + 4.5, y: p.y + 3))
+                tri.addLine(to: CGPoint(x: p.x - 4.5, y: p.y + 3))
+                tri.closeSubpath()
+                ctx.fill(tri, with: .color(Palette.trail.color))
+                ctx.stroke(tri, with: .color(Palette.lineHalo.color), lineWidth: 1)
+            }
+        }
+
+        guard let hike else { return }
+        let ppp = pointsPerPixel
+        for crumb in breadcrumbs(for: hike.points, in: vp) {
+            let c = CGPoint(x: (CGFloat(crumb.x) + 0.5) * ppp, y: (CGFloat(vp.height - crumb.y) - 0.5) * ppp)
+            let dot = Path(ellipseIn: CGRect(x: c.x - 2.4, y: c.y - 2.4, width: 4.8, height: 4.8))
+            if crumb.estimated {
+                // Hollow crumb: this stretch is a guess along the last heading.
+                ctx.stroke(dot, with: .color(Palette.accent.color), lineWidth: 1.2)
+            } else {
+                ctx.fill(Path(ellipseIn: CGRect(x: c.x - 3.4, y: c.y - 3.4, width: 6.8, height: 6.8)), with: .color(Palette.lineHalo.color))
+                ctx.fill(dot, with: .color(Palette.accent.color))
+            }
+        }
+        if let first = hike.points.first {
+            let s = vp.screenPoint(first.position)
+            let box = Path(CGRect(x: s.x - 5, y: s.y - 5, width: 10, height: 10))
+            ctx.stroke(box, with: .color(Palette.lineHalo.color), lineWidth: 3.5)
+            ctx.stroke(box, with: .color(Palette.accent.color), lineWidth: 1.6)
+        }
     }
 
     // MARK: - Breadcrumbs
 
     struct Breadcrumb: Equatable {
-        /// Bitmap pixel (CoreGraphics orientation) of the crumb's lower-left corner.
+        /// Bitmap pixel (CoreGraphics orientation) of the crumb.
         var x: Int
         var y: Int
         /// Placed from steps counted while the app was asleep.
         var estimated: Bool
     }
 
-    /// Art pixels between crumbs. Fixed on screen so the trail reads the same at every zoom.
+    /// Terrain pixels between crumbs. Fixed on screen so the trail reads the same at every zoom.
     static let crumbSpacing = 5.0
     static let estimatedCrumbSpacing = 8.0
 
@@ -363,47 +417,5 @@ enum MapRenderer {
             sinceLast = length - (t - spacing)
         }
         return crumbs
-    }
-
-    private static func drawTrack(_ out: inout [UInt8], _ hike: HikeSession, _ vp: MapViewport) {
-        let w = vp.width, h = vp.height
-        func set(_ x: Int, _ y: Int, _ v: UInt8) {
-            if x >= 0, y >= 0, x < w, y < h { out[y * w + x] = v }
-        }
-
-        for crumb in breadcrumbs(for: hike.points, in: vp) {
-            // Convert the crumb's bitmap corner to its top-left screen pixel.
-            let sx = crumb.x, sy = h - 2 - crumb.y
-            guard sx > -4, sy > -4, sx < w + 4, sy < h + 4 else { continue }
-            for dy in -1...2 { for dx in -1...2 { set(sx + dx, sy + dy, 0) } }
-            if crumb.estimated {
-                // Half-lit crumb: this stretch is a guess along the last heading.
-                set(sx, sy, 255)
-                set(sx + 1, sy + 1, 255)
-            } else {
-                for dy in 0...1 { for dx in 0...1 { set(sx + dx, sy + dy, 255) } }
-            }
-        }
-
-        // Start marker: hollow white square.
-        if let first = hike.points.first {
-            let s = vp.screenPixel(first.position)
-            let x = Int(s.x.rounded(.down)), y = Int(s.y.rounded(.down))
-            for dy in -3...3 { for dx in -3...3 { set(x + dx, y + dy, 0) } }
-            for dy in -2...2 { for dx in -2...2 where abs(dx) == 2 || abs(dy) == 2 { set(x + dx, y + dy, 255) } }
-            set(x, y, 255)
-        }
-    }
-}
-
-enum Raster {
-    static func inTriangle(_ p: SIMD2<Double>, _ a: SIMD2<Double>, _ b: SIMD2<Double>, _ c: SIMD2<Double>) -> Bool {
-        func side(_ p1: SIMD2<Double>, _ p2: SIMD2<Double>, _ p3: SIMD2<Double>) -> Double {
-            (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y)
-        }
-        let d1 = side(p, a, b), d2 = side(p, b, c), d3 = side(p, c, a)
-        let hasNeg = d1 < 0 || d2 < 0 || d3 < 0
-        let hasPos = d1 > 0 || d2 > 0 || d3 > 0
-        return !(hasNeg && hasPos)
     }
 }

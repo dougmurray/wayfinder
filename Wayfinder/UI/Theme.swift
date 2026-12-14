@@ -1,42 +1,45 @@
 import CoreGraphics
 import SwiftUI
 
-/// Two colours. Every grey on screen is made by dithering these, never by mixing them.
-/// Black is the ground: on OLED iPhones black pixels are switched off, which saves battery.
+/// "Dusk relief": low-saturation blues for land and chrome, muted orange for what you act on
+/// (your track, the compass's north half, Hold to stop). Grounds stay dark: OLED pixels
+/// showing near-black use the least power.
 enum Palette {
-    static let ink = RGBA(0, 0, 0)
-    static let paper = RGBA(0xFF, 0xFF, 0xFF)
-}
+    // Chrome
+    static let ground = RGBA(0x11, 0x1A, 0x21)      // app background
+    static let rule = RGBA(0x2D, 0x3B, 0x45)        // dividers, outlines
+    static let text = RGBA(0xEA, 0xD8, 0xC4)        // primary text (warm cream)
+    static let textDim = RGBA(0x9A, 0xA8, 0xB2)     // units, captions
+    static let sun = RGBA(0xC7, 0x9A, 0x72)         // sunrise/sunset
+    static let accent = RGBA(0xE3, 0x96, 0x5A)      // track, Hold to stop, active states
+    static let accentDeep = RGBA(0xC9, 0x8A, 0x55)  // filled buttons
+    static let accentText = RGBA(0xF0, 0xC9, 0xA5)
 
-/// Size of one "art pixel" in points. Everything snaps to this grid.
-enum Pixel {
-    static let size: CGFloat = 3
-}
+    // Map: height ramp, valley to summit. Blue through the middle so most ground reads cool;
+    // warm sand is kept for the upper ridges and summits.
+    static let heightRamp: [(Double, RGBA)] = [
+        (0.00, RGBA(0x1D, 0x32, 0x42)),
+        (0.45, RGBA(0x3D, 0x56, 0x68)),
+        (0.65, RGBA(0x5D, 0x70, 0x80)),
+        (0.80, RGBA(0x93, 0x80, 0x6A)),
+        (1.00, RGBA(0xD2, 0xB0, 0x8B)),
+    ]
+    static let flatGround = RGBA(0x34, 0x4A, 0x58)  // before/without elevation data
+    static let fog = RGBA(0x18, 0x23, 0x2B)
+    static let contour = RGBA(0x0E, 0x17, 0x1E)
+    static let forest = RGBA(0x2E, 0x4A, 0x46)
+    static let water = RGBA(0x2F, 0x58, 0x78)
+    static let river = RGBA(0x7F, 0xB0, 0xD2)
+    static let trail = RGBA(0xEC, 0xDC, 0xC8)
+    static let road = RGBA(0xC9, 0xBB, 0xA9)
+    static let lineHalo = RGBA(0x11, 0x1A, 0x21, 150)
 
-/// Ordered (Bayer 8×8) dithering: a tone in 0...1 becomes on/off pixels whose
-/// density matches the tone. Thresholds are keyed to world-anchored pixel
-/// coordinates so the pattern doesn't "swim" while the map pans.
-enum Dither {
-    private static let bayer8: [Double] = {
-        var m: [[Int]] = [[0]]
-        while m.count < 8 {
-            let s = m.count
-            m = (0..<(2 * s)).map { y in
-                (0..<(2 * s)).map { x in
-                    4 * m[y % s][x % s] + [[0, 2], [3, 1]][y / s][x / s]
-                }
-            }
-        }
-        return m.flatMap { $0 }.map { (Double($0) + 0.5) / 64 }
-    }()
-
-    static func threshold(_ x: Int, _ y: Int) -> Double {
-        bayer8[(y & 7) * 8 + (x & 7)]
-    }
-
-    static func on(_ tone: Double, _ x: Int, _ y: Int) -> Bool {
-        tone > threshold(x, y)
-    }
+    // Compass faces
+    static let northLit = RGBA(0xEA, 0xA6, 0x6A)
+    static let northShade = RGBA(0xC0, 0x7C, 0x45)
+    static let southLit = RGBA(0x7D, 0x93, 0xA3)
+    static let southShade = RGBA(0x4F, 0x65, 0x76)
+    static let compassEdge = RGBA(0xF6, 0xEC, 0xE1)
 }
 
 struct RGBA: Hashable, Sendable {
@@ -47,157 +50,79 @@ struct RGBA: Hashable, Sendable {
     }
 
     var color: Color { Color(.sRGB, red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255, opacity: Double(a) / 255) }
-    var cgColor: CGColor { CGColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: CGFloat(a) / 255) }
-
-    static let clear = RGBA(0, 0, 0, 0)
-}
-
-/// A tiny RGBA bitmap for drawing sprites pixel by pixel.
-struct PixelCanvas {
-    let width: Int
-    let height: Int
-    private var bytes: [UInt8]
-
-    init(width: Int, height: Int, fill: RGBA = .clear) {
-        self.width = width
-        self.height = height
-        bytes = Array(repeating: 0, count: width * height * 4)
-        if fill.a != 0 {
-            for i in 0..<(width * height) { write(i, fill) }
-        }
-    }
-
-    subscript(x: Int, y: Int) -> RGBA? {
-        get {
-            guard x >= 0, y >= 0, x < width, y < height else { return nil }
-            let i = (y * width + x) * 4
-            return RGBA(bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3])
-        }
-        set {
-            guard let newValue, x >= 0, y >= 0, x < width, y < height else { return }
-            write(y * width + x, newValue)
-        }
-    }
-
-    private mutating func write(_ pixel: Int, _ c: RGBA) {
-        // Premultiplied alpha; the palette is opaque, so only fully transparent needs care.
-        let i = pixel * 4
-        let a = Int(c.a)
-        bytes[i] = UInt8(Int(c.r) * a / 255)
-        bytes[i + 1] = UInt8(Int(c.g) * a / 255)
-        bytes[i + 2] = UInt8(Int(c.b) * a / 255)
-        bytes[i + 3] = c.a
-    }
-
-    func makeImage() -> CGImage? {
-        guard let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
-        return CGImage(
-            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
-        )
-    }
-}
-
-/// Shows a low-resolution CGImage scaled up with hard pixel edges.
-struct PixelImage: View {
-    let image: CGImage?
-    var scale: CGFloat = Pixel.size
-
-    var body: some View {
-        if let image {
-            Image(decorative: image, scale: 1)
-                .resizable()
-                .interpolation(.none)
-                .frame(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
-        }
-    }
-}
-
-/// A 50% checkerboard of art pixels, tiled: the app's "grey".
-struct DitherFill: View {
-    private static let tile: CGImage? = {
-        var c = PixelCanvas(width: 2, height: 2, fill: Palette.ink)
-        c[0, 0] = Palette.paper
-        c[1, 1] = Palette.paper
-        return c.makeImage()
-    }()
-
-    var body: some View {
-        if let tile = Self.tile {
-            Image(decorative: tile, scale: 1 / Pixel.size)
-                .resizable(resizingMode: .tile)
-                .interpolation(.none)
-        }
-    }
-}
-
-// MARK: - Pixel chrome
-
-/// A rectangle with one-art-pixel notches cut from each corner, the classic pixel-art box.
-struct NotchedRectangle: InsettableShape {
-    var notch: CGFloat = Pixel.size
-    var insetAmount: CGFloat = 0
-
-    func inset(by amount: CGFloat) -> NotchedRectangle {
-        var copy = self
-        copy.insetAmount += amount
-        return copy
-    }
-
-    func path(in rect: CGRect) -> Path {
-        let r = rect.insetBy(dx: insetAmount, dy: insetAmount)
-        var p = Path()
-        p.move(to: CGPoint(x: r.minX + notch, y: r.minY))
-        p.addLine(to: CGPoint(x: r.maxX - notch, y: r.minY))
-        p.addLine(to: CGPoint(x: r.maxX - notch, y: r.minY + notch))
-        p.addLine(to: CGPoint(x: r.maxX, y: r.minY + notch))
-        p.addLine(to: CGPoint(x: r.maxX, y: r.maxY - notch))
-        p.addLine(to: CGPoint(x: r.maxX - notch, y: r.maxY - notch))
-        p.addLine(to: CGPoint(x: r.maxX - notch, y: r.maxY))
-        p.addLine(to: CGPoint(x: r.minX + notch, y: r.maxY))
-        p.addLine(to: CGPoint(x: r.minX + notch, y: r.maxY - notch))
-        p.addLine(to: CGPoint(x: r.minX, y: r.maxY - notch))
-        p.addLine(to: CGPoint(x: r.minX, y: r.minY + notch))
-        p.addLine(to: CGPoint(x: r.minX + notch, y: r.minY + notch))
-        p.closeSubpath()
-        return p
-    }
-}
-
-extension View {
-    /// Pixel panel: flat fill, hard 1-art-pixel outline, notched corners.
-    func pixelPanel(_ fill: RGBA = Palette.ink, border: RGBA = Palette.paper) -> some View {
-        background(NotchedRectangle().fill(fill.color))
-            .overlay(NotchedRectangle().inset(by: Pixel.size / 2).stroke(border.color, lineWidth: Pixel.size))
-    }
 }
 
 extension Font {
-    static func pixel(_ size: CGFloat) -> Font {
-        .system(size: size, weight: .heavy, design: .monospaced)
+    /// Monospaced, light-touch HUD type.
+    static func hud(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight, design: .monospaced)
     }
 }
 
-/// Solid white key with black text (primary), or black with a white outline.
-struct PixelButtonStyle: ButtonStyle {
+/// Filled orange key (primary) or a thin cream outline (secondary).
+struct HUDButtonStyle: ButtonStyle {
     var filled = true
 
     func makeBody(configuration: Configuration) -> some View {
-        let inverted = filled != configuration.isPressed
         configuration.label
-            .font(.pixel(16))
-            .tracking(1.5)
-            .foregroundStyle((inverted ? Palette.ink : Palette.paper).color)
-            .padding(.vertical, 12)
-            .padding(.horizontal, 14)
+            .font(.hud(15, weight: .medium))
+            .tracking(2)
+            .foregroundStyle((filled ? Palette.ground : Palette.text).color)
+            .padding(.vertical, 13)
+            .padding(.horizontal, 16)
             .frame(maxWidth: .infinity)
-            .pixelPanel(inverted ? Palette.paper : Palette.ink, border: Palette.paper)
+            .background(
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(filled ? Palette.accentDeep.color : Palette.ground.color.opacity(0.85))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(filled ? .clear : Palette.text.color.opacity(0.6), lineWidth: 1)
+            )
+            .opacity(configuration.isPressed ? 0.75 : 1)
     }
 }
 
-/// Press and hold to stop: a dithered bar fills while the finger stays down,
+/// A small dark rounded label that sits over the map.
+struct MapChip<Content: View>: View {
+    var tint: RGBA = Palette.text
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        content
+            .font(.hud(12))
+            .foregroundStyle(tint.color)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Palette.ground.color.opacity(0.85)))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.rule.color, lineWidth: 1))
+    }
+}
+
+/// Orange halftone dots, the fill of Hold to stop.
+struct HalftoneFill: View {
+    var spacing: CGFloat = 6
+    var radius: CGFloat = 1.8
+
+    var body: some View {
+        Canvas { ctx, size in
+            var y = spacing / 2 + 1
+            var row = 0
+            while y < size.height {
+                var x = spacing / 2 + 1 + (row.isMultiple(of: 2) ? 0 : spacing / 2)
+                while x < size.width {
+                    ctx.fill(Path(ellipseIn: CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)),
+                             with: .color(Palette.accent.color))
+                    x += spacing
+                }
+                y += spacing
+                row += 1
+            }
+        }
+    }
+}
+
+/// Press and hold to stop: halftone dots fill the button while the finger stays down,
 /// so a bump in a pocket can't end the hike.
 struct HoldToStopButton: View {
     var duration: Double = 1.5
@@ -208,23 +133,23 @@ struct HoldToStopButton: View {
     @State private var completions = 0
 
     var body: some View {
-        ZStack(alignment: .leading) {
+        ZStack {
             GeometryReader { geo in
-                DitherFill()
-                    .frame(width: geo.size.width * progress)
+                HalftoneFill()
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .frame(width: geo.size.width * progress, alignment: .leading)
                     .clipped()
             }
-            Text(holding ? "KEEP HOLDING" : "HOLD TO STOP")
-                .font(.pixel(16))
-                .tracking(1.5)
-                .foregroundStyle(Palette.paper.color)
-                .padding(.horizontal, 6)
-                .background(Palette.ink.color)
-                .frame(maxWidth: .infinity)
+            Text(holding ? "Keep holding" : "Hold to stop")
+                .font(.hud(15, weight: .medium))
+                .tracking(3)
+                .foregroundStyle(Palette.accentText.color)
+                .padding(.horizontal, 8)
+                .background(Palette.ground.color.opacity(holding ? 0.85 : 0))
         }
         .frame(height: 48)
-        .clipShape(NotchedRectangle())
-        .pixelPanel(Palette.ink, border: Palette.paper)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.accent.color, lineWidth: 1))
         .contentShape(Rectangle())
         .onLongPressGesture(minimumDuration: duration, maximumDistance: 40) {
             completions += 1

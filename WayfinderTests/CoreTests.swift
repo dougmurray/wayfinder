@@ -258,30 +258,47 @@ struct FogTests {
         }
         #expect(at(MeterPoint(x: 500, y: 0)) > 0.9)  // hiker
         #expect(at(MeterPoint(x: 250, y: 0)) > 0.6)  // on the track
-        #expect(at(MeterPoint(x: 250, y: 800)) == 0) // far off the track: fog
+        #expect(at(MeterPoint(x: -800, y: 900)) == 0) // far from the hiker and the track: fog
     }
 }
 
-struct CompassSpriteTests {
-    /// Pixels of the sprite as on/off, top row first.
-    private func pixels(_ image: CGImage?) throws -> [Bool] {
-        let image = try #require(image)
-        let data = try #require(image.dataProvider?.data) as Data
-        return stride(from: 0, to: data.count, by: 4).map { data[$0] > 127 }
+struct CompassAnglesTests {
+    @Test func needleTurnsWithThePhoneButRingNorthStays() {
+        // Declination 15° E: magnetic north is 15° clockwise from up on the north-up map.
+        let facingNorth = CompassAngles.onMap(magneticHeading: 0, declination: 15, tracking: true)
+        let facingEast = CompassAngles.onMap(magneticHeading: 90, declination: 15, tracking: true)
+        #expect(facingNorth.needle == 0)
+        #expect(facingEast.needle == -90) // real north is to your left when you face east
+        #expect(facingNorth.north == 15 && facingEast.north == 15)
+        #expect(facingEast.travel == 105) // facing direction on the map uses true heading
     }
 
-    @Test func needleTurnsWithHeadingButRingNorthStays() throws {
-        let c = CompassSprite.center
-        func lit(_ p: [Bool], _ dx: Int, _ dy: Int) -> Bool { p[(c + dy) * CompassSprite.size + c + dx] }
+    @Test func noCompassOrNotTracking() {
+        let none = CompassAngles.onMap(magneticHeading: nil, declination: 15, tracking: true)
+        #expect(none.needle == 15 && none.travel == nil)
+        #expect(CompassAngles.onMap(magneticHeading: 40, declination: 0, tracking: false).travel == nil)
+    }
 
-        // Phone facing north: needle tip (12 px up) is lit; facing east, the tip swings to the left.
-        let facingNorth = try pixels(CompassSprite.render(needleAngle: 0, northAngle: 0, travelAngle: 0, beam: false))
-        let facingEast = try pixels(CompassSprite.render(needleAngle: -90, northAngle: 0, travelAngle: 90, beam: false))
-        #expect(lit(facingNorth, 0, -12))
-        #expect(!lit(facingEast, 0, -12))
-        #expect(lit(facingEast, -12, 0))
+    @Test func standaloneRingTurnsWithNeedle() {
+        let a = CompassAngles.standalone(magneticHeading: 30)
+        #expect(a.needle == -30 && a.north == -30 && a.travel == 0)
+    }
+}
 
-        // The ring's N marker (map north) doesn't move with the phone.
-        #expect(lit(facingNorth, 0, -20) && lit(facingEast, 0, -20))
+struct ReliefTests {
+    @Test func rampRunsBlueToSand() {
+        let low = MapRenderer.ramp(0), high = MapRenderer.ramp(1)
+        #expect(low.b > low.r)   // valleys are blue
+        #expect(high.r > high.b) // summits are warm
+        #expect(MapRenderer.ramp(-1) == low && MapRenderer.ramp(2) == high)
+    }
+
+    @Test func elevationRangeIgnoresOutliers() {
+        var heights = [Int16](repeating: 1_000, count: 10_000)
+        for i in 0..<5_000 { heights[i] = 2_000 }
+        heights[0] = -500 // a bad sample
+        heights[1] = 9_000
+        let grid = ElevationGrid(origin: GeoPoint(latitude: 0, longitude: 0), spacing: 50, size: 100, heights: heights)
+        #expect(grid.low == 1_000 && grid.high == 2_000)
     }
 }

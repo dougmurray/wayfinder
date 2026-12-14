@@ -12,6 +12,10 @@ struct ElevationGrid: Sendable {
     var size: Int
     /// Row-major heights in whole meters. Row 0 is the southern edge, column 0 the western edge.
     var heights: [Int16]
+    /// Low and high ends of the area's heights (2nd and 98th percentile), so the map's colour
+    /// ramp spans this hike's own terrain whether it's at sea level or in the Rockies.
+    private(set) var low: Double = 0
+    private(set) var high: Double = 1
 
     var halfExtent: Double { Double(size - 1) / 2 * spacing }
 
@@ -51,6 +55,16 @@ struct ElevationGrid: Sendable {
         self.spacing = spacing
         self.size = size
         self.heights = heights
+        (low, high) = Self.range(of: heights)
+    }
+
+    private static func range(of heights: [Int16]) -> (Double, Double) {
+        guard !heights.isEmpty else { return (0, 1) }
+        let step = max(1, heights.count / 20_000)
+        let sample = stride(from: 0, to: heights.count, by: step).map { heights[$0] }.sorted()
+        let lo = Double(sample[sample.count * 2 / 100])
+        let hi = Double(sample[min(sample.count - 1, sample.count * 98 / 100)])
+        return (lo, max(hi, lo + 1))
     }
 
     init?(encoded data: Data) {
